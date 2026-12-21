@@ -12,6 +12,13 @@ export type Fields = Draft & {
 export type Problem = Fields & {
   examples: { input: string; output: string }[]
 }
+// Row positions refer to the current project only, never to Polygon.
+export type LocalExamples = {examples?: Problem['examples']; exampleSources?: (number|null)[]; exampleExtras?: (string|null)[]}
+export function checkExamples(value:unknown): asserts value is Problem['examples'] {
+  if (!Array.isArray(value) || !value.every(pair =>
+    typeof pair?.input === 'string' && typeof pair?.output === 'string'))
+    throw Error('Проверьте поле examples в problem.json.')
+}
 export function checkDraft(d: Draft) {
   if (typeof d.title !== 'string' || !d.title.trim() || /[\r\n]/.test(d.title))
     throw Error('Укажите название в одну строку.')
@@ -25,9 +32,7 @@ export function parseMeta(text: string) {
   if (!Number.isSafeInteger(obj?.formatVersion) || obj.formatVersion < 1)
     throw Error('Неизвестная версия проекта. Проверьте поле formatVersion.')
   if (obj.language !== 'ru') throw Error('В этой версии поддерживаются условия на русском языке.')
-  if (!Array.isArray(obj.examples) || !obj.examples.every((pair: Problem['examples'][number]) =>
-    typeof pair?.input === 'string' && typeof pair?.output === 'string'))
-    throw Error('Проверьте поле examples в problem.json.')
+  checkExamples(obj.examples)
   checkDraft({...obj, legend:''})
   return obj as Omit<Draft,'legend'> & { formatVersion:number; examples: Problem['examples'] }
 }

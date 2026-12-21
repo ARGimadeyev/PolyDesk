@@ -7,7 +7,7 @@ type PreviewData=Extract<Reply,{kind:'preview'}>
 interface Window {
   desk:{
     run(action:string,request:RequestData):Promise<Reply|{kind:'error';error:string}|undefined>
-    dirty(value:boolean):void
+    dirty(value:string):void
   }
 }
 const byId=(id:string)=>document.getElementById(id)!
@@ -37,18 +37,21 @@ let autoTimer:number|undefined
 let autoSaving:Promise<void>|undefined
 let autoFailed=false
 let drafted=false
-let credentials=false
+let previousState=''
 
-function draft():EditorFields {
+function draft() {
   return {title:titleField.value,timeLimitMs:timeField.valueAsNumber,memoryLimitMb:memoryField.valueAsNumber,
-    legend:texts.legend,input:texts.input,output:texts.output,notes:texts.notes}
+    legend:texts.legend,input:texts.input,output:texts.output,notes:texts.notes,
+    examples:exampleRows.map(({input,output})=>({input,output})),exampleSources:exampleRows.map(row=>row.source),
+    exampleExtras:exampleRows.some(row=>row.extra!==undefined)?exampleRows.map(row=>row.extra??null):undefined}
 }
 function linked() {return !!folderName && !bundled && !readOnly}
 function update() {
   const d=draft()
   const edited=d.title!==base.title || sections.some(k=>d[k]!==base[k]) ||
-    d.timeLimitMs!==base.timeLimitMs || d.memoryLimitMb!==base.memoryLimitMb
-  if(edited!==changed) window.desk.dirty(edited)
+    d.timeLimitMs!==base.timeLimitMs || d.memoryLimitMb!==base.memoryLimitMb || examplesEdited()
+  const state=!edited?'clean':drafted?'draft':'edited'
+  if(state!==previousState) {window.desk.dirty(state);previousState=state}
   changed=edited
   statusText.className=changed?'edited':folderName?'saved':''
   statusText.textContent=readOnly?'Только чтение':autoSaving?'Сохранение…':drafted?'Черновик сохранён':changed?'Есть изменения':
@@ -82,19 +85,6 @@ function add<K extends keyof HTMLElementTagNameMap>(parent:HTMLElement,tag:K,tex
   parent.append(element)
   return element
 }
-function renderExamples() {
-  const pairs=byId('pairs')
-  pairs.replaceChildren()
-  byId('count').textContent=String(base.examples.length)
-  if(!base.examples.length) pairs.textContent='В задаче пока нет примеров.'
-  for(const [i,pair] of base.examples.entries()) {
-    for(const key of ['input','output'] as const) {
-      const col=add(pairs,'div',(key==='input'?'Ввод ':'Вывод ')+(i+1))
-      add(col,'pre',pair[key])
-    }
-  }
-}
-
 function notice(text:string) {
   if(panel.open) {
     byId('problemError').textContent=text
@@ -112,12 +102,15 @@ function schedule(){
 }
 async function autosave(){
   try {
+    // Rows can be added, changed or removed while the write is in flight.
+    const rows=exampleRows.slice()
     const sent=draft()
     const reply=await window.desk.run('auto',{draft:sent})
     if(reply?.kind==='drafted') drafted=JSON.stringify(sent)===JSON.stringify(draft())
     if(reply?.kind==='error') throw Error(reply.error)
     if(reply?.kind==='state' && reply.data){
       base=reply.data
+      rows.forEach((row,i)=>{row.source=i;row.extra=undefined})
       notice(reply.warning)
     }
   } catch(e) {autoFailed=true;notice(String(e))}
@@ -143,12 +136,45 @@ function showPanel(title:string,buttons:string[],auth=false) {
   panelActions(title,buttons)
   if(!panel.open) panel.showModal()
 }
-function cloud() {
-  showPanel('Подключение к Polygon',['forget','download','polygon'],true)
-  field('key').placeholder=field('secret').placeholder=credentials?'В памяти до закрытия приложения':''
-  byId('forget').hidden=!credentials
+function cloud(access:Extract<Reply,{kind:'access'}>) {
+  showPanel('Подключение к Polygon',['package','download','polygon'],true)
+  field('key').value=field('secret').value=''
+  field('key').placeholder=field('secret').placeholder=access.available?
+    'В памяти приложения':''
+  byId('forget').hidden=!access.available&&!access.stored
+  if(access.message) add(details,'p',access.message)
   if(!linked()) add(details,'p','Для сравнения сначала сохраните локальную задачу. Скачать новую можно сразу.')
   update()
+}
+function library(data:Extract<Reply,{kind:'tasks'}>){
+  showPanel('Задачи',['chooseFolder'])
+  add(details,'h3','Рабочая папка')
+  add(details,'p',data.folder??'При первом скачивании выберите папку для задач Polygon.')
+  byId('chooseFolder').textContent=data.folder?'Изменить рабочую папку':'Выбрать рабочую папку'
+  add(details,'small','Смена папки не переносит существующие файлы.')
+  add(details,'h3','Недавние задачи')
+  if(!data.tasks.length) add(details,'p','Сохраните, откройте или скачайте первую задачу.')
+  for(const task of data.tasks) {
+    const button=add(details,'button',task.title+(task.id?' · #'+task.id:''))
+    button.className='task'
+    add(button,'small',task.root)
+    button.onclick=()=>run('task',task.token)
+  }
+}
+function drafts(data:Extract<Reply,{kind:'drafts'}>){
+  showPanel('Черновики',data.attached?['stash']:[])
+  function group(rows:typeof data.list,scoped:boolean) {
+    add(details,'h3',scoped?'Текущая задача · '+folderName:'Без папки')
+    if(!rows.length) add(details,'p','Здесь пока нет черновиков.')
+    for(const row of rows) {
+      const button=add(details,'button',new Date(row.time).toLocaleString('ru'))
+      if(scoped) button.className='taskDraft'
+      add(button,'span','Открыть →')
+      button.onclick=()=>run(scoped?'taskDraft':'recover',row.id)
+    }
+  }
+  if(data.attached) group(data.attached,true)
+  group(data.list,false)
 }
 function preview(plan:PreviewData) {
   const {source,merge,diff}=plan
@@ -161,7 +187,7 @@ function preview(plan:PreviewData) {
     add(article,'b',labels[key])
     renderLines(article,lines)
     if(merge.conflicts.includes(key)){
-      choice(article,key,other)
+      choice(article,key,other,merge.local[key],merge.other[key],merge.fragments[key])
     } else if(merge.result[key]===merge.local[key]) add(article,'small','Сохраняется местная правка')
     else if(merge.result[key]===merge.other[key]) add(article,'small','Будет применено · '+other)
     else {add(article,'small','Объединённый текст');add(article,'pre',String(merge.result[key]))}
@@ -202,35 +228,34 @@ async function run(action:string,version?:string) {
   let saveFailure=''
   try {
     await autoSaving
-    if(action==='cloud') {cloud();return}
     const args=request(action,version)
     if(unnamedDraft) args.draft.title='Новая задача'
-    if(action==='polygon'||action==='download'||action==='push') notice('Связь с Polygon…')
+    if(action==='polygon'||action==='download'||action==='push'||action==='package') notice('Связь с Polygon…')
     const reply=await window.desk.run(action,args)
     notice('')
     if(!reply) return
     if(reply.kind==='error') throw Error(reply.error)
-    if(action==='polygon'||action==='download') {
+    if(action==='polygon'||action==='download'||action==='package')
       field('key').value=field('secret').value=''
-      credentials=true
-    }
-    if(reply.kind==='forgot'){
-      credentials=false
-      field('key').value=field('secret').value=field('pin').value=''
-      cloud()
+    if(reply.kind==='access'){
+      if(action==='cloud') field('problemId').value=reply.id??''
+      if(action==='forget') field('pin').value=''
+      cloud(reply)
       return
     }
+    if(reply.kind==='existing'){
+      panel.close()
+      notice('Задача уже открыта. Выберите «Polygon API» и сравните изменения.')
+      return
+    }
+    if(reply.kind==='archive'){
+      add(details,'p','ZIP r'+reply.revision+' сохранён. Файлов тестов — '+reply.count+'.')
+      byId('forget').hidden=false
+      return
+    }
+    if(reply.kind==='tasks'){library(reply);return}
     if(reply.kind==='drafted') return
-    if(reply.kind==='drafts'){
-      showPanel('Черновики',[])
-      add(details,'p',reply.list.length?'Автосохранённые задачи без папки. Нажмите на дату, чтобы продолжить работу.':'Нет черновиков без папки.')
-      for(const row of reply.list) {
-        const button=add(details,'button',new Date(row.time).toLocaleString('ru'))
-        add(button,'span','Открыть →')
-        button.onclick=()=>run('recover',row.id)
-      }
-      return
-    }
+    if(reply.kind==='drafts'){if(action==='stash') drafted=changed;drafts(reply);return}
     if(reply.kind==='history'){
       showPanel('История изменений',[])
       add(details,'p','Последние 50 снимков условия и лимитов на этом устройстве. Для просмотра различий выберите дату.')
@@ -261,7 +286,8 @@ async function run(action:string,version?:string) {
     memoryField.value=String(visible.memoryLimitMb??'')
     texts={...visible}
     if(!writable) showExamples(false)
-    renderExamples()
+    if(writable) exampleRows.forEach((row,i)=>{row.source=i;row.extra=undefined})
+    else resetExamples(visible)
     selectTab(writable?active:'legend')
     notice(reply.warning)
   } catch(e) {
@@ -284,7 +310,7 @@ async function run(action:string,version?:string) {
   }
 }
 
-for(const id of ['drafts','new','open','sample','save','copy','zip','cloud','disk','history','forget','polygon','download','reviewPull','reviewPush','accept','push'])
+for(const id of ['tasks','chooseFolder','stash','package','remember','drafts','new','open','sample','save','copy','zip','cloud','disk','history','forget','polygon','download','reviewPull','reviewPush','accept','push'])
   byId(id).onclick=()=>run(id)
 for(const id of sections) byId(id).onclick=()=>selectTab(id)
 byId('examples').onclick=()=>showExamples(true)
@@ -301,16 +327,20 @@ message.querySelector('button')!.onclick=()=>{message.hidden=true}
 document.addEventListener('input',e=>{
   if(panel.open) return
   if(e.target===textArea) texts[active]=textArea.value
+  edited()
+})
+function edited() {
   drafted=false
   autoFailed=false
   update()
   schedule()
-})
+}
 document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.code==='KeyS'){
     e.preventDefault()
     if(!e.repeat&&!panel.open) void run(e.shiftKey?'copy':'save')
   }
 })
+byId('addExample').onclick=addExample
 renderExamples()
 update()

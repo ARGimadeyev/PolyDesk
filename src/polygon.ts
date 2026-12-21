@@ -22,15 +22,18 @@ export class Polygon {
     if(!/^[1-9]\d{0,14}$/.test(auth.id) || !auth.key || !auth.secret)
       throw Error('Введите ID задачи, ключ и секрет API Polygon.')
   }
-  async call(method:string,values:Params) {
+  private async request(method:string,values:Params) {
     const {key,secret,pin}=this.auth
     const params=pin && method!=='problems.list' ? {...values,pin} : values
     await new Promise(resolve=>setTimeout(resolve,Math.max(0,400-(Date.now()-this.last))))
     this.last=Date.now()
-    const response=await fetch('https://polygon.codeforces.com/api/'+method,{
+    return fetch('https://polygon.codeforces.com/api/'+method,{
       method:'POST',body:signed(method,params,key,secret),redirect:'error',
-      signal:AbortSignal.timeout(25000),credentials:'omit'
+      signal:AbortSignal.timeout(method==='problem.package'?300000:25000),credentials:'omit'
     })
+  }
+  async call(method:string,values:Params) {
+    const response=await this.request(method,values)
     let body
     try { body=await response.json() as {status:string;result:unknown;comment?:string} }
     catch { throw Error('Polygon не вернул JSON. HTTP '+response.status) }
@@ -49,6 +52,16 @@ export class Polygon {
     const item=items.find(i=>String(i.id)===this.auth.id&&!i.deleted)
     if(!item) throw Error('Задача не найдена или нет доступа.')
     return item
+  }
+  async packageInfo() {
+    const {readyPackage}=await import('./packages.js')
+    const packages=await this.call('problem.packages',{problemId:this.auth.id})
+    return readyPackage(packages as Parameters<typeof readyPackage>[0],await this.summary())
+  }
+  async downloadPackage(plan:{id:number;revision:number;type:string},destination:string) {
+    const {savePackage}=await import('./packages.js')
+    const response=await this.request('problem.package',{problemId:this.auth.id,packageId:String(plan.id),type:plan.type})
+    return savePackage(response,destination,plan.revision)
   }
   async read():Promise<Remote> {
     const before=await this.summary()
@@ -138,6 +151,18 @@ export async function pushChanges(api:Pick<Polygon,'read'|'call'>, remote:Remote
     if(!sameRemote({...remote,modified:after.modified,data:target},after)) throw Error('Данные не совпали.')
     return after
   } catch {
-    throw Error('Запись не подтверждена. Часть изменений могла сохраниться. Сравните с Polygon заново перед отправкой.')
+    const current=await api.read().catch(()=>null)
+    const labels={title:'Название',timeLimitMs:'Время',memoryLimitMb:'Память',legend:'Условие',
+      input:'Ввод',output:'Вывод',notes:'Примечание'}
+    const rows:string[][]=[[],[],[]]
+    for(const k of keys) {
+      if(target[k]===remote.data[k]) continue
+      const value=current?.id===remote.id?current.data[k]:undefined
+      rows[value===target[k]?0:value===remote.data[k]?1:2].push(labels[k])
+    }
+    const report=['Применилось','Не применилось','Не удалось проверить'].flatMap((label,i)=>
+      rows[i].length?[label+' — '+rows[i].join(', ')]:[])
+    throw Error(['Запись не подтверждена. Состояние после повторного чтения',...report,
+      'Автоматического повтора не было. Сравните с Polygon заново.'].join('\n'))
   }
 }

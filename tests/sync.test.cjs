@@ -264,3 +264,48 @@ test('выборочная отправка сохраняет неотправ�
   assert.deepEqual(calls,[{method:'problem.saveStatement',body:{problemId:'123',lang:'russian',legend:'моё условие'}}])
   assert.deepEqual(server.data,target)
 })
+
+test('черновик хранит примеры локально, в общую версию Polygon они не входят',async t=>{
+  const dir=await temp(t), storage=new Storage(dir)
+  const examples=[{input:'\n42 ',output:'\n'}]
+  const id=await storage.writeDraft(undefined,{...base,examples})
+  assert.deepEqual((await new Storage(dir).readDraft(id)).examples,examples)
+  await storage.bind(dir,'demo/1',{...base,examples})
+  assert.deepEqual((await storage.common(dir,'demo/1')).data,base)
+  await storage.writeDraft(id,base)
+  assert.deepEqual((await storage.readDraft(id)).examples,[])
+})
+test('два спорных фрагмента выбираются отдельно, независимые правки обеих сторон остаются',()=>{
+  const text=legend=>({...base,legend})
+  const original=text('1\n2\n3\n4\n5\n6\n7\n')
+  const mine=text('начало\n2\nмой 3\n4\nмой 5\n6\n7\n')
+  const theirs=text('1\n2\nих 3\n4\nих 5\n6\nконец\n')
+  const m=mergeFields(original,mine,theirs)
+  assert.throws(()=>resolveFields(m,{legend:'local'}),/Выберите/)
+  assert.throws(()=>resolveFields(m,{'legend:3':'local'}),/Выберите/)
+  assert.throws(()=>resolveFields(m,{'legend:3':'local','legend:5':'unknown'}),/Выберите/)
+  const choices={'legend:3':'other','legend:5':'local'}
+  const want='начало\n2\nих 3\n4\nмой 5\n6\nконец\n'
+  assert.equal(resolveFields(m,choices).legend,want)
+  assert.equal(require('../dist/versions').effects(m,choices,original).result.legend,want)
+})
+test('удаление и пустая строка в спорном фрагменте различаются',()=>{
+  const m=mergeFields(base,{...base,legend:'one\nthree\n'},{...base,legend:'one\n\nthree\n'})
+  assert.equal(resolveFields(m,{'legend:2':'local'}).legend,'one\nthree\n')
+  assert.equal(resolveFields(m,{'legend:2':'other'}).legend,'one\n\nthree\n')
+})
+test('без базы и при превышении лимита строк выбор относится к целому разделу',()=>{
+  for(const common of [null,{...base,legend:'a\n'.repeat(1500)}]) {
+    const m=mergeFields(common,{...base,legend:'моя'},{...base,legend:'их'})
+    assert.deepEqual(m.fragments,{})
+    assert.throws(()=>resolveFields(m,{'legend:1':'local'}),/Выберите/)
+    assert.equal(resolveFields(m,{legend:'other'}).legend,'их')
+  }
+})
+test('соседние замены без сдвига не расширяют спорный фрагмент',()=>{
+  const m=mergeFields(base,{...base,legend:'A\nнаш\nthree\n'},{...base,legend:'one\nих\nB\n'})
+  assert.equal(resolveFields(m,{'legend:2':'local'}).legend,'A\nнаш\nB\n')
+  assert.equal(resolveFields(m,{'legend:2':'other'}).legend,'A\nих\nB\n')
+  const adjacent=mergeFields(base,{...base,legend:'A\ntwo\nthree\n'},{...base,legend:'one\nB\nthree\n'})
+  assert.equal(resolveFields(adjacent,{}).legend,'A\nB\nthree\n')
+})

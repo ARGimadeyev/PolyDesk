@@ -6,27 +6,30 @@ const index = join(__dirname, '../src/index.html')
 const url = pathToFileURL(index).href
 let win: BrowserWindow
 let workspace: Workspace
-let dirty = false
+let dirty='clean'
 let busy = false
 
 function canDiscard() {
-  return !dirty || dialog.showMessageBoxSync(win, {
-    type:'question', message:'Продолжить без сохранения?',
-    detail:'Последние правки могут быть потеряны. Вернитесь в редактор, чтобы сохранить их в папке.',
-    buttons:['Вернуться в редактор','Продолжить без сохранения'], defaultId:0, cancelId:0,
+  if(dirty==='clean') return true
+  const draft=dirty==='draft'
+  return dialog.showMessageBoxSync(win, {
+    type:'question', message:draft?'Оставить сохранённый черновик?':'Остались несохранённые изменения',
+    detail:draft?'Текст доступен в разделе «Черновики». В папку задачи эти правки ещё не записаны.':
+      'Последние правки ещё не сохранены. Если продолжить, они могут потеряться.',
+    buttons:['Вернуться в редактор',draft?'Оставить в черновиках':'Продолжить без сохранения'], defaultId:0, cancelId:0,
   }) === 1
 }
 
 function trusted(e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
   return e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame && e.senderFrame.url === url
 }
-ipcMain.on('dirty',(e, value) => { if (trusted(e)) dirty = value === true })
+ipcMain.on('dirty',(e, value) => { if (trusted(e)) dirty = value==='clean'||value==='draft'?value:'edited' })
 ipcMain.handle('project', async (e, action:string, request:Request) => {
   if (!trusted(e) || busy) return {kind:'error',error:'Дождитесь завершения операции.'}
   busy=true
   try {
     const result=await workspace.handle(action,request)
-    if(result?.kind==='state' && action!=='auto') dirty=false
+    if(result?.kind==='state' && action!=='auto') dirty='recovery' in result?'draft':'clean'
     return result
   } catch(error) {
     const code=(error as NodeJS.ErrnoException | undefined)?.code
