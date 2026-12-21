@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {checkExamples,checkFields,fields,type Problem} from './model'
+import {primaryText} from './book'
 import {hash} from './versions'
 
 const template=join(__dirname,'../src/polygon-template')
@@ -12,16 +13,19 @@ const run=promisify(execFile)
 const sample=(i:number)=>'example.'+String(i+1).padStart(2,'0')
 
 export function previewKey(p:Problem) {
-  return hash(JSON.stringify([fields(p),p.examples.map(e=>[e.input,e.output]),p.printSections]))
+  return hash(JSON.stringify([fields(p),p.examples.map(e=>[e.input,e.output]),p.printSections,p.book?.primary??'russian',primaryText(p).scoring,primaryText(p).interaction,p.tutorialPreview?primaryText(p).tutorial:null]))
 }
 
 // Russian, standalone branch of Polygon's files/problem.tex (see problem.tex.ftl).
 export function problemTex(p:Problem) {
-  const {inputFile='stdin',outputFile='stdout',interaction,scoring}=p.printSections??{}
+  const {inputFile='stdin',outputFile='stdout'}=p.printSections??{}
+  const {interaction,scoring,tutorial}=primaryText(p)
+  if(p.tutorialPreview) return '\\begin{tutorial}{'+p.title+'}\n\n'+(tutorial??'')+'\n\n\\end{tutorial}\n'
   const sec=p.timeLimitMs/1000,mb=p.memoryLimitMb
   const time=sec===1?'секунда':Number.isInteger(sec)&&sec<5?'секунды':'секунд'
   const memory=(mb%100<10||mb%100>=20)&&mb%10>=2&&mb%10<5?'мегабайта':'мегабайт'
-  const args=[p.title,inputFile==='stdin'?'стандартный ввод':inputFile,outputFile==='stdout'?'стандартный вывод':outputFile,
+  const args=p.book?.primary==='english'?[p.title,inputFile==='stdin'?'standard input':inputFile,
+    outputFile==='stdout'?'standard output':outputFile,sec+' second'+(sec===1?'':'s'),mb+' megabyte'+(mb===1?'':'s')]:[p.title,inputFile==='stdin'?'стандартный ввод':inputFile,outputFile==='stdout'?'стандартный вывод':outputFile,
     sec+' '+time,mb+' '+memory]
   const parts=['\\begin{problem}{'+args.join('}{')+'}',p.legend]
   const section=(name:string,text?:string)=>{if(text) parts.push('\\'+name+'\n'+text)}
@@ -60,6 +64,10 @@ export async function renderPdf(p:Problem) {
   try {
     await fs.cp(join(template,'fonts'),cwd,{recursive:true})
     for(const name of ['olymp.sty','statement.tex']) await fs.copyFile(join(template,name),join(cwd,name))
+    if(p.book?.primary==='english'){
+      const path=join(cwd,'statement.tex')
+      await fs.writeFile(path,(await fs.readFile(path,'utf8')).replace('[english, russian]','[russian, english]').replace('[russian]{olymp}','{olymp}'))
+    }
     await fs.writeFile(join(cwd,'problem.tex'),source)
     for(const [i,pair] of p.examples.entries()){
       await fs.writeFile(join(cwd,sample(i)),pair.input)

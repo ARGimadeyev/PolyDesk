@@ -1,11 +1,10 @@
 import fs = require('node:fs/promises')
-import {join} from 'node:path'
+import {join,dirname} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {checkExamples, type LocalExamples, checkFields, checkDraft, parseMeta, type Draft, type Problem} from './model'
 
 const meta = 'problem.json'
-const sections = ['legend', 'input', 'output', 'notes'] as const
-const section = (name: typeof sections[number]) => 'statement/ru/' + name + '.tex'
+import {basic,bookTemplate,layout,textFiles,validateBook,walkTexts,type Translation} from './book'
 const lf = (s: string) => s.replace(/\r\n/g, '\n')
 const json = (obj: object) => JSON.stringify(obj, null, 2) + '\n'
 const limits = (d: Omit<Draft, 'legend'>) => ({title:d.title, timeLimitMs:d.timeLimitMs, memoryLimitMb:d.memoryLimitMb})
@@ -25,7 +24,7 @@ async function read(root: string, name: string) {
   await checkFolder(root)
   if (name !== meta) {
     await checkFolder(join(root, 'statement'))
-    await checkFolder(join(root, 'statement/ru'))
+    await checkFolder(join(root, dirname(name)))
   }
   const path = join(root, name)
   const info = await fs.lstat(path)
@@ -43,12 +42,16 @@ export async function openProject(root: string): Promise<Project> {
   const original = new Map([[meta, raw]])
   const data: Problem = {...limits(info), examples:info.examples, legend:'', input:'', output:'', notes:''}
   if(info.printSections) data.printSections=info.printSections
-  for (const key of sections) {
-    const text = await read(root, section(key))
-    data[key] = lf(text.replace(/^\uFEFF/, ''))
-    original.set(section(key), text)
+  if(info.layout) data.book=bookTemplate(info.layout)
+  const entries:{file:string;obj:Translation;key:keyof Translation}[]=[]
+  walkTexts(data,(file,obj,key)=>entries.push({file,obj:obj as Translation,key}))
+  for(const {file,obj,key} of entries) {
+    const raw=await read(root,file)
+    obj[key]=lf(raw.replace(/^\uFEFF/,''))
+    original.set(file,raw)
   }
-  return {root, data, original, readonly:info.formatVersion > 1}
+  if(data.book) validateBook(data.book)
+  return {root,data,original,readonly:info.formatVersion>1 && !(info.formatVersion===2 && info.layout)}
 }
 
 type LocalDraft = Draft & Partial<Problem> & LocalExamples
@@ -82,7 +85,9 @@ export function snapshotExamples(source:Project,draft:LocalExamples) {
 }
 function metadata(draft: LocalDraft, source?: Project) {
   if (draft.examples !== undefined) checkExamples(draft.examples)
-  if (!source) return json({formatVersion:1,...limits(draft),language:'ru',examples:draft.examples??[],printSections:draft.printSections})
+  const book=draft.book??source?.data.book
+  const format=book?{formatVersion:2,language:book.primary==='russian'?'ru':book.primary,layout:layout(book)}:{}
+  if(!source) return json({formatVersion:1,language:'ru',...format,...limits(draft),examples:draft.examples??[],printSections:draft.printSections})
   const info=previous(source)
   if (draft.examples) {
     info.examples=draft.examples.map(({input,output},i)=>{
@@ -91,42 +96,47 @@ function metadata(draft: LocalDraft, source?: Project) {
       return {...extra,input,output}
     })
   }
-  return json({...info,...limits(draft)})
+  return json({...info,...format,...limits(draft)})
 }
 
-export async function createProject(root: string, draft: LocalDraft, source?: Project) {
-  if (source?.readonly) throw Error('Новая версия формата доступна только для чтения.')
+function filesFor(data:Problem,source?:Project) {
+  const files=textFiles(data)
+  if(source) for(const [name,value] of files) {
+    const raw=source.original.get(name)
+    if(raw!==undefined&&lf(raw.replace(/^\uFEFF/,''))===value) files.set(name,raw)
+  }
+  return files
+}
+
+export async function createProject(root:string,draft:LocalDraft,source?:Project){
+  if(source?.readonly) throw Error('Новая версия формата доступна только для чтения.')
   checkDraft(draft)
-  const content = metadata(draft, source)
+  const data:Problem={input:'',output:'',notes:'',examples:[],...source?.data,...draft}
+  checkFields(data)
+  const content=metadata({...draft,book:data.book},source)
   parseMeta(content)
-  const files = new Map([[meta,content]])
-  for (const key of sections) {
-    const value = draft[key] ?? source?.data[key] ?? ''
-    if (typeof value !== 'string') throw Error('Некорректный раздел ' + key)
-    files.set(section(key),source && value === source.data[key] ? source.original.get(section(key))! : lf(value))
-  }
+  const files=filesFor(data,source)
+  files.set(meta,content)
   checkSize([...files.values()])
-  try { await fs.mkdir(root) } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
-  }
+  try {await fs.mkdir(root)} catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST') throw e}
   await checkFolder(root)
-  if ((await fs.readdir(root)).length) throw Error('Выберите пустую папку. Существующие файлы останутся на месте.')
-  const created: string[] = []
+  if((await fs.readdir(root)).length) throw Error('Выберите пустую папку. Существующие файлы останутся на месте.')
+  const created:string[]=[]
   try {
-    for (const dir of ['statement', 'statement/ru']) {
-      await fs.mkdir(join(root, dir))
+    const dirs=new Set(['statement',...[...files.keys()].filter(k=>k!==meta).map(k=>dirname(k))])
+    for(const dir of dirs){
+      await fs.mkdir(join(root,dir))
       created.unshift(dir)
     }
-    for (const name of [...sections.map(section), meta]) {
-      const file = await fs.open(join(root, name), 'wx')
+    for(const [name,value] of files) {
+      const file=await fs.open(join(root,name),'wx')
       created.unshift(name)
-      try { await file.writeFile(files.get(name)!) }
-      finally { await file.close() }
+      try {await file.writeFile(value)} finally {await file.close()}
     }
-  } catch (e) {
-    for (const name of created) {
-      const path = join(root, name)
-      await (name.includes('.') ? fs.unlink(path) : fs.rmdir(path)).catch(() => {})
+  } catch(e) {
+    for(const name of created) {
+      const path=join(root,name)
+      await (name.includes('.')?fs.unlink(path):fs.rmdir(path)).catch(()=>{})
     }
     throw e
   }
@@ -190,23 +200,59 @@ async function replaceFiles(p: Project, changes: Map<string,string>) {
   }
 }
 
-export async function saveProject(p: Project, d: LocalDraft): Promise<Project> {
-  if (p.readonly) throw Error('Новая версия формата доступна только для чтения.')
-  const data = {...p.data, ...limits(d)}
-  for (const k of sections) data[k] = lf(d[k] ?? p.data[k])
+export async function saveProject(p:Project,d:LocalDraft):Promise<Project> {
+  if(p.readonly) throw Error('Новая версия формата доступна только для чтения.')
+  const data={...p.data,...limits(d)}
+  if(d.book) data.book=d.book
+  for(const k of basic) data[k]=lf(d[k]??p.data[k])
   checkFields(data)
-  const changes = new Map<string,string>()
-  if (examplesChanged(d,p) || json(limits(d)) !== json(limits(p.data))) {
-    const raw = metadata(d,p)
-    data.examples = parseMeta(raw).examples
-    changes.set(meta, raw)
+  const next=filesFor(data,p)
+  const edits=new Map<string,string>()
+  for(const [name,value] of next) if(p.original.get(name)!==value) edits.set(name,value)
+  if(examplesChanged(d,p)||json(limits(d))!==json(limits(p.data))||
+    JSON.stringify(layout(data.book))!==JSON.stringify(layout(p.data.book))) {
+    const raw=metadata({...d,book:data.book},p)
+    data.examples=parseMeta(raw).examples
+    edits.set(meta,raw)
   }
-  for (const k of sections) if (data[k] !== p.data[k]) changes.set(section(k), data[k])
-  if (!changes.size) return p
-  checkSize([...changes.values()])
-  await replaceFiles(p, changes)
-  return {
-    root:p.root, readonly:false, data,
-    original:new Map([...p.original, ...changes])
+  if(!edits.size) return p
+  checkSize([...edits.values()])
+  // A new translation must never overwrite files a teacher already created in an IDE.
+  const added:string[]=[]
+  const removed=[...p.original.keys()].filter(name=>name!==meta&&!next.has(name))
+  const moved=new Map<string,string>()
+  try {
+    for(const [name,value] of edits) if(!p.original.has(name)){
+      await checkFolder(p.root)
+      await checkFolder(join(p.root,'statement'))
+      const dir=join(p.root,dirname(name))
+      try {await fs.mkdir(dir)} catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST') throw e}
+      await checkFolder(dir)
+      const handle=await fs.open(join(p.root,name),'wx')
+      added.push(name)
+      try {await handle.writeFile(value)} finally {await handle.close()}
+    }
+    for(const name of removed) {
+      if(await read(p.root,name)!==p.original.get(name)) throw Error('Файл изменён в другой программе: '+name)
+      const backup=join(p.root,name+'.'+randomUUID()+'.bak')
+      await fs.rename(join(p.root,name),backup)
+      moved.set(name,backup)
+    }
+    await replaceFiles(p,new Map([...edits].filter(([name])=>p.original.has(name))))
+  } catch(e) {
+    const failed:string[]=[]
+    for(const [name,backup] of moved) {
+      try {await fs.copyFile(backup,join(p.root,name),fs.constants.COPYFILE_EXCL);await fs.unlink(backup)}
+      catch {failed.push(backup)}
+    }
+    for(const name of added) {
+      try {if(await read(p.root,name)===edits.get(name)) await fs.unlink(join(p.root,name))}
+      catch {failed.push(name)}
+    }
+    if(failed.length) throw Error('Проверьте файлы после прерванной записи: '+failed.join(', '))
+    throw e
   }
+  for(const backup of moved.values()) await fs.unlink(backup).catch(()=>{})
+  next.set(meta,edits.get(meta)??p.original.get(meta)!)
+  return {root:p.root,readonly:false,data,original:next}
 }

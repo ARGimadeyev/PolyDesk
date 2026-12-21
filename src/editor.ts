@@ -2,7 +2,7 @@ type EditorFields=import('./model').Fields
 type EditorProblem=import('./model').Problem
 type RequestData=import('./workspace').Request
 type Reply=NonNullable<Awaited<ReturnType<import('./workspace').Workspace['handle']>>>
-type Section='legend'|'input'|'output'|'notes'
+type Section='legend'|'input'|'output'|'notes'|'tutorial'|'interaction'|'scoring'
 type PreviewData=Extract<Reply,{kind:'preview'}>
 interface Window {
   desk:{
@@ -30,7 +30,7 @@ const statusText=byId('status')
 const empty:EditorProblem={title:'',timeLimitMs:1000,memoryLimitMb:256,legend:'',input:'',output:'',notes:'',examples:[]}
 const sections=['legend','input','output','notes'] as const
 const labels={legend:'Условие',input:'Входные данные',output:'Выходные данные',notes:'Примечание',
-  title:'Название',timeLimitMs:'Время, мс',memoryLimitMb:'Память, МБ'}
+  scoring:'Система оценки',tutorial:'Разбор',interaction:'Взаимодействие',title:'Название',timeLimitMs:'Время, мс',memoryLimitMb:'Память, МБ'}
 let base=empty, texts={...empty}
 let active:Section='legend'
 let folderName='', bundled=false, readOnly=false, changed=false, pending=false
@@ -41,7 +41,7 @@ let drafted=false
 let previousState=''
 
 function draft() {
-  return {title:titleField.value,timeLimitMs:timeField.valueAsNumber,memoryLimitMb:memoryField.valueAsNumber,
+  return {book:texts.book,title:lang===primary()?titleField.value:texts.title,timeLimitMs:timeField.valueAsNumber,memoryLimitMb:memoryField.valueAsNumber,
     legend:texts.legend,input:texts.input,output:texts.output,notes:texts.notes,
     examples:exampleRows.map(({input,output})=>({input,output})),exampleSources:exampleRows.map(row=>row.source),
     exampleExtras:exampleRows.some(row=>row.extra!==undefined)?exampleRows.map(row=>row.extra??null):undefined}
@@ -49,7 +49,7 @@ function draft() {
 function linked() {return !!folderName && !bundled && !readOnly}
 function update() {
   const d=draft()
-  const edited=d.title!==base.title || sections.some(k=>d[k]!==base[k]) ||
+  const edited=JSON.stringify(d.book)!==JSON.stringify(base.book)||d.title!==base.title || sections.some(k=>d[k]!==base[k]) ||
     d.timeLimitMs!==base.timeLimitMs || d.memoryLimitMb!==base.memoryLimitMb || examplesEdited()
   const state=!edited?'clean':drafted?'draft':'edited'
   if(state!==previousState) {window.desk.dirty(state);previousState=state}
@@ -60,13 +60,16 @@ function update() {
   field('save').disabled=readOnly||pending||(!changed&&!bundled)
   field('copy').disabled=readOnly||pending||(!folderName&&!changed)
   for(const id of ['history','disk','polygon']) field(id).disabled=pending||!linked()
+  field('export').disabled=pending||!linked()||changed
+  field('polygon').disabled=pending||!linked()||primary()!=='russian'
   byId('length').textContent='Символов: '+textArea.value.length.toLocaleString('ru')
   document.title=(changed?'• ':'')+(d.title||'Новая задача')+' — PolyDesk'
 }
 function selectTab(key:Section) {
   active=key
   document.querySelectorAll('nav button').forEach(el=>el.classList.toggle('selected',el.id===key))
-  textArea.value=texts[key]
+  textArea.value=sectionText(key)
+  byId(key).scrollIntoView?.({block:'nearest',inline:'nearest'})
   textArea.readOnly=readOnly
   textArea.placeholder='Введите текст раздела «'+labels[key]+'»…'
   textArea.setAttribute('aria-label',labels[key])
@@ -182,7 +185,12 @@ function preview(plan:PreviewData) {
   showPanel(source==='history'?'Восстановление версии':'Сравнение с диском',['accept'])
   byId('accept').textContent=source==='history'?'Восстановить версию':'Применить локально'
   const other=source==='history'?'версия из истории':'диск'
-  add(details,'p',diff.length?'Красным показан текст в редакторе, зелёным — '+other+'.':'Различий нет.')
+  for(const item of plan.additional){
+    const article=add(details,'article','')
+    add(article,'b',item.label)
+    renderLines(article,item.lines)
+  }
+  add(details,'p',diff.length||plan.additional.length?'Красным показан текст в редакторе, зелёным — '+other+'.':'Различий нет.')
   for(const {key,lines} of diff) {
     const article=add(details,'article','')
     add(article,'b',labels[key])
@@ -249,6 +257,7 @@ async function run(action:string,version?:string) {
       notice('Задача уже открыта. Выберите «Polygon API» и сравните изменения.')
       return
     }
+    if(reply.kind==='exported'){notice('ZIP исходников сохранён.');return}
     if(reply.kind==='archive'){
       add(details,'p','ZIP r'+reply.revision+' сохранён. Файлов тестов — '+reply.count+'.')
       byId('forget').hidden=false
@@ -259,7 +268,7 @@ async function run(action:string,version?:string) {
     if(reply.kind==='drafts'){if(action==='stash') drafted=changed;drafts(reply);return}
     if(reply.kind==='history'){
       showPanel('История изменений',[])
-      add(details,'p','Последние 50 снимков условия и лимитов на этом устройстве. Для просмотра различий выберите дату.')
+      add(details,'p','Последние 50 снимков условия, переводов, лимитов и примеров на этом устройстве. Для просмотра различий выберите дату.')
       if(!reply.list.length) add(details,'p','История появится после первого сохранения.')
       for(const row of reply.list) {
         const button=add(details,'button',new Date(row.time).toLocaleString('ru'))
@@ -285,11 +294,12 @@ async function run(action:string,version?:string) {
     titleField.value=visible.title
     timeField.value=String(visible.timeLimitMs??'')
     memoryField.value=String(visible.memoryLimitMb??'')
-    texts={...visible}
+    texts=structuredClone(visible)
+    if(!writable) visibleNotes.clear()
     if(!writable) showExamples(false)
     if(writable) exampleRows.forEach((row,i)=>{row.source=i;row.extra=undefined})
     else resetExamples(visible)
-    selectTab(writable?active:'legend')
+    switchLanguage(writable?lang:primary(),writable?active:'legend')
     notice(reply.warning)
   } catch(e) {
     const reason=e instanceof Error?e.message:'Не удалось выполнить операцию.'
@@ -311,14 +321,14 @@ async function run(action:string,version?:string) {
   }
 }
 
-for(const id of ['tasks','chooseFolder','stash','package','remember','drafts','new','open','sample','save','copy','zip','cloud','disk','history','forget','polygon','download','reviewPull','reviewPush','accept','push'])
+for(const id of ['tasks','chooseFolder','stash','package','remember','drafts','new','open','sample','save','copy','zip','export','cloud','disk','history','forget','polygon','download','reviewPull','reviewPush','accept','push'])
   byId(id).onclick=()=>run(id)
 for(const id of sections) byId(id).onclick=()=>selectTab(id)
 byId('preview').onclick=async()=>{
   const button=field('preview')
   button.disabled=true
   notice('Подготовка PDF…')
-  try {notice(await window.desk.preview(draft())??'')}
+  try {notice(await window.desk.preview(previewData())??'')}
   catch {notice('Не удалось открыть PDF.')}
   finally {button.disabled=false}
 }
@@ -335,7 +345,9 @@ panel.onclose=()=>{
 message.querySelector('button')!.onclick=()=>{message.hidden=true}
 document.addEventListener('input',e=>{
   if(panel.open) return
-  if(e.target===textArea) texts[active]=textArea.value
+  if(e.target===byId('language')||byId('languageDialog').matches('[open]')||byId('tableDialog').matches('[open]')) return
+  if(e.target===titleField) languageText().title=titleField.value
+  if(e.target===textArea) writeSection(active,textArea.value)
   edited()
 })
 function edited() {
@@ -347,9 +359,10 @@ function edited() {
 document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.code==='KeyS'){
     e.preventDefault()
-    if(!e.repeat&&!panel.open) void run(e.shiftKey?'copy':'save')
+    if(!e.repeat&&!panel.open&&!byId('languageDialog').matches('[open]')&&!byId('tableDialog').matches('[open]')) void run(e.shiftKey?'copy':'save')
   }
 })
 byId('addExample').onclick=addExample
+setupLanguages()
 renderExamples()
 update()

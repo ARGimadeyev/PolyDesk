@@ -137,16 +137,20 @@ export class Storage {
     return names.map(id=>({id,time:Number(id.slice(0,13))}))
   }
   async version(root:string,id:string):Promise<Fields> {
+    return fields(await this.snapshot(root,id))
+  }
+  async snapshot(root:string,id:string):Promise<Fields & LocalExamples> {
     if (!fileId.test(id)) throw Error('Неизвестная версия.')
     const data=await load(join(await this.folder(root),id))
     if(!data) throw Error('Версия недоступна.')
     checkFields(data)
-    return fields(data)
+    if(data.examples!==undefined) checkExamples(data.examples)
+    return data
   }
-  async record(root:string,data:Fields) {
+  async record(root:string,data:Fields & LocalExamples) {
     const list=await this.list(root)
-    const snapshot=fields(data)
-    if(list.length && JSON.stringify(await this.version(root,list[0].id))===JSON.stringify(snapshot)) return
+    const snapshot={...fields(data),book:data.book,examples:data.examples,exampleExtras:data.exampleExtras}
+    if(list.length && JSON.stringify(await this.snapshot(root,list[0].id))===JSON.stringify(snapshot)) return
     const id=Math.max(Date.now(),(list[0]?.time??0)+1)+'-'+randomUUID()
     const folder=await this.folder(root)
     await store(join(folder,id),snapshot)
@@ -161,7 +165,7 @@ export class Storage {
     await fs.mkdir(join(this.dir,'drafts'),{recursive:true,mode:0o700})
     const examples=data.examples===undefined?[]:data.examples
     checkExamples(examples)
-    await store(this.draftPath(name),{...fields(data),examples,exampleExtras:data.exampleExtras})
+    await store(this.draftPath(name),{...fields(data),book:data.book,examples,exampleExtras:data.exampleExtras})
     return name
   }
   async drafts() {
@@ -177,7 +181,7 @@ export class Storage {
       throw Error('Повреждён черновик.')
     const examples=data.examples===undefined?[]:data.examples
     checkExamples(examples)
-    return {...fields(data),examples,...(data.exampleExtras && {exampleExtras:data.exampleExtras})}
+    return {...fields(data),...(data.book&&{book:data.book}),examples,...(data.exampleExtras && {exampleExtras:data.exampleExtras})}
   }
   async clearDraft(id:string) {
     await fs.unlink(this.draftPath(id))
