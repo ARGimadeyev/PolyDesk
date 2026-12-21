@@ -30,7 +30,7 @@ async function test(){
           'problems.list':[{id,owner:'user',name:'task',accessType:'WRITE',revision:8,workingCopyRevision:8,modified:false}],
           'problem.packages':[{id:31,revision:7,type:'linux',state:'READY'}],
           'problem.info':{timeLimit:1000,memoryLimit:128},
-          'problem.statements':{russian:{name:'Задача '+id,legend:'Текст '+id,input:'a',output:'b'}}
+          'problem.statements':{russian:{name:'Задача '+id,legend:'Текст '+id,input:'a',output:'b'},english:{name:'Task',legend:'Text',tutorial:'Proof'}}
         }[method]
         if(!result) throw Error(method)
         return Response.json({status:'OK',result})
@@ -51,6 +51,11 @@ async function test(){
     assert.deepEqual(await fs.readFile(out),await fs.readFile(file))
     await click('download')
     assert.equal(await text.inputValue(),'Текст 123')
+    await at('language').selectOption('english')
+    await click('tutorial')
+    assert.equal(await text.inputValue(),'Proof')
+    await text.fill('New proof')
+    await at('language').selectOption('russian')
     await text.fill('Первая правка')
     await click('drafts')
     await click('stash')
@@ -61,6 +66,10 @@ async function test(){
     assert.match(await at('transfer').innerText(),/отправить/i)
     await click('transfer')
     await at('reviewPush').waitFor()
+    await page.locator('#mine input').uncheck()
+    await click('reviewPush')
+    assert.match(await at('serverSections').innerText(),/New proof/)
+    assert.equal(await page.locator('#impactServer .plus').count(),0)
     await click('dismiss')
     await click('cloud')
     await click('download')

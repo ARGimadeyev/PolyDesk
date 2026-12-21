@@ -196,11 +196,12 @@ export class Storage {
     const ref=await load(join(this.dir,hash(root),'polygon.json'))
     return typeof ref?.identity==='string'?ref.identity.match(/\/([1-9]\d{0,14})$/)?.[1]:undefined
   }
-  async bind(root:string,identity:string,data:Fields,revision?:number) {
-    await store(join(await this.folder(root),'polygon.json'),{identity,data:fields(data),revision})
+  async bind(root:string,identity:string,data:Fields,revision?:number,book?:import('./book').Book) {
+    await store(join(await this.folder(root),'polygon.json'),{identity,data:fields(data),revision,book})
   }
   async common(root:string,identity:string) {
-    return (await this.binding(root,identity)).base
+    const {base}=await this.binding(root,identity)
+    return base?{data:base.data,revision:base.revision}:null
   }
   async binding(root:string,identity:string) {
     const ref=await load(join(await this.folder(root),'polygon.json'))
@@ -209,6 +210,6 @@ export class Storage {
       ?'Папка была связана с другим ID задачи.':'Для этой задачи использовался другой ключ API.'}
     checkFields(ref.data)
     const revision:number|null=Number.isSafeInteger(ref.revision)&&ref.revision>0?ref.revision:null
-    return {base:{data:fields(ref.data),revision},reason:''}
+    return {base:{data:fields(ref.data),revision,book:ref.book as import('./book').Book|undefined},reason:''}
   }
 }
