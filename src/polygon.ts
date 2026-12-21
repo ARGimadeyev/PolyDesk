@@ -1,11 +1,13 @@
 import {createHash,randomBytes} from 'node:crypto'
 import {checkFields,fields,keys,type Fields} from './model'
 
+import type {Book} from './book'
+import {languageChanges,remoteBook,resolveLanguages} from './languageSync'
 type Params=Record<string,string>
 export type Credentials={id:string; key:string; secret:string; pin?:string}
 export type Remote={
   id:number; name:string; owner:string; revision:number; working:number; modified:boolean
-  access:string; data:Fields; printSections?:import('./model').PrintSections
+  access:string; data:Fields; book?:Book; printSections?:import('./model').PrintSections
 }
 
 export function signed(method:string, values:Params, key:string, secret:string,
@@ -79,7 +81,7 @@ export class Polygon {
       (before.workingCopyRevision!==undefined&&before.workingCopyRevision!==after.workingCopyRevision))
       throw Error('Рабочая копия изменилась во время чтения. Сравните повторно.')
     return {id:after.id,owner:after.owner,name:after.name,access:after.accessType,
-      revision:after.revision,working:after.workingCopyRevision??0,modified:after.modified,data:fields(data),
+      revision:after.revision,working:after.workingCopyRevision??0,modified:after.modified,data:fields(data),book:remoteBook(languages),
       printSections:{inputFile:info.inputFile||'stdin',outputFile:info.outputFile||'stdout',scoring:ru.scoring??'',interaction:ru.interaction??''}}
   }
 }
@@ -117,11 +119,12 @@ export function syncStatus(base:{data:Fields;revision:number|null}|null,local:Fi
 export function sameRemote(a:Remote,b:Remote) {
   return a.id===b.id && a.owner===b.owner && a.name===b.name && a.revision===b.revision &&
     a.working===b.working && a.modified===b.modified && a.access===b.access &&
+    !languageChanges(a.book,b.book).length&&!languageChanges(b.book,a.book).length&&
     keys.every(k=>a.data[k]===b.data[k])
 }
 
 // No automatic retries, commit, resets or package builds. A failed request may already have applied.
-export async function pushChanges(api:Pick<Polygon,'read'|'call'>, remote:Remote, target:Fields) {
+export async function pushChanges(api:Pick<Polygon,'read'|'call'>, remote:Remote, target:Fields, targetBook=remote.book) {
   checkFields(target)
   const blocked=pushBlock(remote,target)
   if(blocked) throw Error(blocked)
@@ -135,21 +138,35 @@ export async function pushChanges(api:Pick<Polygon,'read'|'call'>, remote:Remote
       info.memoryLimit=String(target[key])
     } else statement[key==='title'?'name':key]=target[key]
   }
+  const additions=languageChanges(remote.book,targetBook)
+  const batches=new Map<string,Params>([['russian',statement]])
+  for(const {lang,key,value} of additions){
+    const params=batches.get(lang)??{problemId:String(remote.id),lang}
+    params[key==='title'?'name':key]=value
+    batches.set(lang,params)
+  }
   const fresh=await api.read()
   if(!sameRemote(remote,fresh)) throw Error('В Polygon уже есть новые правки. Сравните заново.')
   try {
-    if(Object.keys(statement).length>2) await api.call('problem.saveStatement',statement)
-    if(Object.keys(info).length>1) {
-      if(Object.keys(statement).length>2) {
-        const partial=await api.read()
-        if(!sameRemote({...remote,modified:partial.modified,data:{...target,
-          timeLimitMs:remote.data.timeLimitMs,memoryLimitMb:remote.data.memoryLimitMb}},partial))
-          throw Error('Часть данных изменилась.')
-      }
-      await api.call('problem.updateInfo',info)
+    let expected={...remote,data:{...remote.data}}
+    let after=fresh
+    async function verify(){
+      const read=await api.read()
+      if(!sameRemote({...expected,modified:read.modified},read)) throw Error('Данные не совпали.')
+      return read
     }
-    const after=await api.read()
-    if(!sameRemote({...remote,modified:after.modified,data:target},after)) throw Error('Данные не совпали.')
+    for(const [lang,params] of batches){
+      if(Object.keys(params).length<=2) continue
+      await api.call('problem.saveStatement',params)
+      if(lang==='russian') expected.data={...target,timeLimitMs:remote.data.timeLimitMs,memoryLimitMb:remote.data.memoryLimitMb}
+      expected.book=resolveLanguages(expected.book,additions.filter(x=>x.lang===lang))
+      after=await verify()
+    }
+    if(Object.keys(info).length>1){
+      await api.call('problem.updateInfo',info)
+      expected.data=target
+      after=await verify()
+    }
     return after
   } catch {
     const current=await api.read().catch(()=>null)
@@ -160,6 +177,13 @@ export async function pushChanges(api:Pick<Polygon,'read'|'call'>, remote:Remote
       if(target[k]===remote.data[k]) continue
       const value=current?.id===remote.id?current.data[k]:undefined
       rows[value===target[k]?0:value===remote.data[k]?1:2].push(labels[k])
+    }
+    if(additions.length){
+      const changed=languageChanges(remote.book,current?.book)
+      for(const row of additions){
+        const found=changed.find(x=>x.id===row.id)
+        rows[!current?2:!found?1:found.value===row.value?0:2].push(row.id)
+      }
     }
     const report=['Применилось','Не применилось','Не удалось проверить'].flatMap((label,i)=>
       rows[i].length?[label+' — '+rows[i].join(', ')]:[])

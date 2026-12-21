@@ -9,7 +9,9 @@ import {snapshotExamples,examplesChanged,createProject,openProject,saveProject,t
 import {changes,origins,effects,hash,mergeFields,resolveFields,Storage,type Choices,type Merge} from './versions'
 import {Polygon,syncStatus,pushBlock,pushChanges,sameRemote,type Remote,type Credentials} from './polygon'
 
+import {languageDiff,resolveLanguages,languageChanges} from './languageSync'
 type Preview = {
+  translations?:ReturnType<typeof languageDiff>
   source:'history'|'disk'|'polygon'
   supplement?:LocalExamples
   before:string
@@ -18,13 +20,14 @@ type Preview = {
   remote?:Remote
   identity?:string
   sync?:ReturnType<typeof syncStatus>
-  reviewed?:{result:Fields;target?:Fields}
+  reviewed?:{result:Fields;target?:Fields;book?:Remote['book'];targetBook?:Remote['book']}
 }
 export type Request = {
   draft:Fields & LocalExamples
   version?:string
   choices?:Choices
   selected?:Key[]
+  translated?:string[]
   auth?:Credentials
 }
 
@@ -132,7 +135,7 @@ export class Workspace {
     let other:Fields=fields(disk.data)
     let remote:Remote|undefined,identity:string|undefined
     let bindingReason=''
-    let sync:Preview['sync']
+    let sync:Preview['sync'],translations:Preview['translations']
     const d=request.draft
     const supplement:LocalExamples={book:d.book}
     if(examplesChanged(d,p)) Object.assign(supplement,{examples:d.examples,exampleSources:d.exampleSources,exampleExtras:d.exampleExtras})
@@ -162,11 +165,19 @@ export class Workspace {
       bindingReason=reason
       common=base?.data??null
       sync=syncStatus(base,local,remote)
+      translations=languageDiff(base?.book,d.book,remote.book)
+      if(translations.removed.length){
+        sync={...sync,push:false,pull:false,blocked:'На сайте удалены разделы: '+translations.removed.join(', ')+'. Сохраните локальную копию и проверьте удаление.',status:'Изменился состав условия.'}
+      } else if(translations.theirs.length&&remote.working===remote.revision){
+        sync={...sync,push:false,pull:true,status:'На сайте изменились переводы или разделы. Сначала выполните Pull.'}
+      } else if(base&&translations.mine.length&&!sync.pull&&!sync.blocked){
+        sync={...sync,push:true,status:'Есть локальные правки переводов или разделов.'}
+      }
       other=remote.data
     }
     const merge=mergeFields(common,local,other)
-    this.preview={source,merge,disk,remote,identity,sync,supplement,before:JSON.stringify(d)}
-    if(remote && sync) return {kind:'comparison' as const,remote,sync,bindingReason,
+    this.preview={source,merge,disk,remote,identity,sync,translations,supplement,before:JSON.stringify(d)}
+    if(remote && sync) return {kind:'comparison' as const,remote,sync,bindingReason,translations,
       origins:origins(common,local,other),conflicts:merge.conflicts.map(key=>({key,local:local[key],other:other[key],fragments:merge.fragments[key]}))}
     const additional=extraChanges(d,{book:supplement.book,examples:supplement.examples??disk.data.examples})
     return {kind:'preview' as const,source,merge,diff:changes(local,other),additional}
@@ -182,13 +193,27 @@ export class Workspace {
     if(!plan.remote || !plan.sync) throw Error('Сначала сравните с Polygon.')
     plan.reviewed=undefined
     if(!(push?plan.sync.push:plan.sync.pull)) throw Error(plan.sync.blocked||plan.sync.status)
-    const {result,target,server,disk,editor}=effects(plan.merge,request.choices??{},plan.disk.data,
-      push?request.selected??[]:undefined)
+    const translated=plan.translations!
+    const chosen=translated.mine.filter(item=>request.translated?.includes(item.id))
+    const local=plan.supplement?.book
+    const incoming=translated.theirs.filter(item=>{
+      if(!translated.conflicts.some(x=>x.id===item.id)) return true
+      const choice=request.choices?.[item.id]
+      if(choice!=='local'&&choice!=='other') throw Error('Выберите вариант раздела '+item.id)
+      return choice==='other'
+    })
+    const book=!push&&incoming.length?resolveLanguages(local,incoming):local
+    const targetBook=push&&chosen.length?resolveLanguages(plan.remote.book,chosen):plan.remote.book
+    const primary=push&&(!chosen.length||request.selected?.length)
+    const impact=effects(plan.merge,request.choices??{},plan.disk.data,primary?request.selected??[]:undefined)
+    const {result,server,disk,editor}=impact
+    const target=impact.target??(push?fields(plan.remote.data):undefined)
     const blocked=pushBlock(plan.remote,target)
     if(push && blocked) throw Error(blocked)
-    plan.reviewed={result,target}
+    plan.reviewed={result,target,book,targetBook}
     const unsaved=keys.some(k=>plan.merge.local[k]!==plan.disk.data[k])
-    return {kind:'impact' as const,push,server,disk,editor:unsaved?editor:null}
+    return {kind:'impact' as const,push,server,disk,languageServer:languageChanges(plan.remote.book,targetBook),
+      languageDisk:languageChanges(plan.disk.data.book,book),editor:unsaved?editor:null}
   }
   private async apply(request:Request,p:Project,push:boolean) {
     const plan=this.current(request,p)
@@ -203,13 +228,14 @@ export class Workspace {
       const target=plan.reviewed?.target
       if(push && target) {
         const updated=keys.filter(k=>remote.data[k]!==target[k])
-        if(!updated.length) throw Error('Для отправки нет изменений. Примените результат локально.')
+        const changes=languageChanges(remote.book,plan.reviewed?.targetBook)
+        if(!updated.length&&!changes.length) throw Error('Для отправки нет изменений. Примените результат локально.')
         const labels={title:'Название',timeLimitMs:'Время',memoryLimitMb:'Память',legend:'Условие',
           input:'Ввод',output:'Вывод',notes:'Примечание'}
         const choice=dialog.showMessageBoxSync(this.win,{type:'question',
           message:'Записать изменения в черновик Polygon?',
           detail:remote.owner+'/'+remote.name+' · #'+remote.id+' · r'+remote.revision+
-            '\n'+updated.map(k=>labels[k]).join(', ')+
+            '\n'+updated.map(k=>labels[k]).concat(changes.map(x=>x.id)).join(', ')+
             (remote.modified?'\nВ рабочей копии есть незавершённые правки.':'')+
             '\nРевизия не будет зафиксирована. Результат сохранится и в локальной папке.',
           buttons:['Отмена','Отправить в черновик'],cancelId:0,defaultId:0})
@@ -218,7 +244,7 @@ export class Workspace {
         await this.record(disk,request.draft)
         ensureDisk(disk,await openProject(disk.root))
         this.preview=undefined
-        base=await pushChanges(conn.api,remote,target)
+        base=await pushChanges(conn.api,remote,target,plan.reviewed?.targetBook)
       } else if(!sameRemote(remote,await conn.api.read())) {
         throw Error('В Polygon уже есть новые правки. Сравните повторно.')
       }
@@ -227,9 +253,9 @@ export class Workspace {
       ensureDisk(disk,await openProject(disk.root))
       await this.record(disk)
       await this.record(disk,request.draft)
-      const next=await saveProject(disk,{...result,...plan.supplement})
+      const next=await saveProject(disk,{...result,...plan.supplement,book:plan.reviewed?.book??plan.supplement?.book})
       if(identity && base) {
-        try {await this.store.bind(p.root,identity,base.data,base.working)}
+        try {await this.store.bind(p.root,identity,base.data,base.working,base.book)}
         catch {this.warning='Не удалось сохранить общую версию. При следующем сравнении проверьте все различия.'}
       }
       return this.saved(next,remote && String(remote.id))
@@ -288,8 +314,8 @@ export class Workspace {
     const {api,identity,session}=this.connect(auth)
     const remote=await api.read()
     this.auth=session
-    const next=await this.createLocal({...remote.data,printSections:remote.printSections,examples:[]},undefined,undefined,'polygon-'+auth.id)
-    try {await this.store.bind(next.root,identity,remote.data,remote.working)}
+    const next=await this.createLocal({...remote.data,printSections:remote.printSections,book:remote.book,examples:[]},undefined,undefined,'polygon-'+auth.id)
+    try {await this.store.bind(next.root,identity,remote.data,remote.working,remote.book)}
     catch {this.warning='Общая версия недоступна. При следующем сравнении проверьте все различия.'}
     return this.saved(next,session.id)
   }

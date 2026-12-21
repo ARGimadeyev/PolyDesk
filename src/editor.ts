@@ -221,7 +221,8 @@ function request(action:string,version?:string):RequestData {
     secret:field('secret').value.trim(),pin:field('pin').value}:undefined
   const selected=action==='reviewPush'?Array.from(details.querySelectorAll<HTMLInputElement>('#mine input:checked'),
     el=>el.value as keyof EditorFields):undefined
-  return {draft:draft(),version,choices,selected,auth}
+  const translated=action==='reviewPush'?Array.from(details.querySelectorAll<HTMLInputElement>('#languageMine input:checked'),el=>el.value):undefined
+  return {draft:draft(),version,choices,selected,translated,auth}
 }
 async function run(action:string,version?:string) {
   if(pending || (action==='save'&&field('save').disabled)) return

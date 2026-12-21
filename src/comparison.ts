@@ -73,6 +73,24 @@ function choice(article:HTMLElement,key:keyof EditorFields,source:string,local:s
   updatePreview()
 }
 
+function languageGroup(parent:HTMLElement,id:string,title:string,rows:import('./languageSync').LanguageChange[],selectable=false){
+  if(!rows.length) return
+  const box=add(parent,'div','')
+  box.id=id
+  add(box,'h3',title)
+  for(const item of rows){
+    const row=add(box,'article','')
+    const label=add(row,'label','')
+    if(selectable){
+      const input=add(label,'input','')
+      input.type='checkbox'
+      input.value=item.id
+      input.checked=true
+    }
+    add(label,'b',item.lang+' · '+labels[item.key])
+    renderLines(row,item.lines)
+  }
+}
 function overview() {
   details.hidden=false
   impact.replaceChildren()
@@ -102,7 +120,23 @@ function comparison(plan:Extract<Reply,{kind:'comparison'}>) {
     group(details,'mine','Твои правки',origins.mine,sync.push)
     group(details,'theirs','Правки в Polygon',origins.theirs)
   } else add(details,'p','Нет общей версии. '+plan.bindingReason+' Выберите вариант для каждого различия. Pull свяжет папку с этим ключом и ID.').className='blocked'
-  add(details,'h3','Конфликты · '+conflicts.length)
+  const changes=plan.translations
+  if(changes){
+    languageGroup(details,'languageMine','Мои переводы и разделы',changes.mine,sync.push)
+    languageGroup(details,'languageTheirs','Разделы в Polygon',changes.theirs)
+    for(const entry of changes.conflicts){
+      const row=add(details,'article','')
+      add(row,'b',entry.lang+' · '+labels[entry.key])
+      const mine=changes.mine.find(x=>x.id===entry.id)!
+      add(row,'pre','Мой вариант\n'+mine.value+'\n\nPolygon\n'+entry.value)
+      const select=add(row,'select','')
+      select.dataset.key=entry.id
+      select.add(new Option('Выберите вариант',''))
+      select.add(new Option('Оставить мой','local'))
+      select.add(new Option('Взять из Polygon','other'))
+    }
+  }
+  add(details,'h3','Конфликты · '+(conflicts.length+(changes?.conflicts.length??0)))
   for(const {key,local,other,fragments} of conflicts) {
     const article=add(details,'article','')
     add(article,'b',labels[key])
@@ -117,7 +151,7 @@ function showImpact(plan:Extract<Reply,{kind:'impact'}>) {
   impact.replaceChildren()
   const buttons=['back']
   if(!push) buttons.push('accept')
-  else if(server.length) buttons.push('push')
+  else if(server.length||plan.languageServer.length) buttons.push('push')
   panelActions(push?'Push · Проверка перед отправкой':'Pull · Проверка перед сохранением',buttons)
   byId('accept').textContent='Pull в локальную папку'
   add(impact,'div',details.querySelector('.remote b')!.textContent!).className='remote'
@@ -131,5 +165,7 @@ function showImpact(plan:Extract<Reply,{kind:'impact'}>) {
   add(impact,'small','− Что исчезнет · + Что добавится')
   if(push) group(impact,'impactServer','Что поменяется в Polygon',server)
   group(impact,'impactDisk','Что поменяется на диске',disk)
+  if(push) languageGroup(impact,'serverSections','В Polygon по языкам',plan.languageServer)
+  languageGroup(impact,'diskSections','В папке по языкам',plan.languageDisk)
   if(editor) group(impact,'impactEditor','Что поменяется в редакторе',editor)
 }
