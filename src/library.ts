@@ -1,5 +1,6 @@
 import fs = require('node:fs/promises')
-import {join} from 'node:path'
+import {parseMeta} from './model'
+import {join,dirname} from 'node:path'
 import {hash,load,store} from './versions'
 
 type Task={root:string;title:string;id?:string;token:string}
@@ -13,8 +14,47 @@ export class Library {
   async choose(folder:string){
     if(!(await fs.lstat(folder)).isDirectory()) throw Error('Выберите рабочую папку без ссылок.')
     const index=await this.list()
+    if(await fs.lstat(join(folder,'problem.json')).catch(()=>null)) throw Error('Выберите общую папку уровнем выше задачи.')
     index.folder=folder
     await store(this.path,index)
+  }
+  private async check(folder:string){
+    if(!(await fs.lstat(folder)).isDirectory()) throw Error('Выбранная папка задач недоступна.')
+  }
+  async reserve(title:string){
+    const {folder}=await this.list()
+    if(!folder) return
+    await this.check(folder)
+    const clean=Array.from(title.normalize('NFC').replace(/[^\p{L}\p{M}\p{N} _-]+/gu,' ').trim()).slice(0,55).join('').trim()
+    const stem=!clean||/^(con|aux|nul|prn|com\d|lpt\d)$/i.test(clean)?'Задача':clean
+    for(let i=1;i<=10000;i++){
+      const path=join(folder,stem+(i===1?'':'-'+i))
+      try {await fs.mkdir(path);return path}
+      catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST') throw e}
+    }
+    throw Error('Не удалось подобрать свободное имя папки.')
+  }
+  async catalog(){
+    const {folder,tasks}=await this.list()
+    const projects:Task[]=[]
+    const recent=tasks.filter(t=>dirname(t.root)!==folder)
+    if(!folder) return {folder,tasks,projects}
+    const known=new Map(tasks.map(t=>[t.root,t]))
+    try {
+      await this.check(folder)
+      for(const entry of await fs.readdir(folder,{withFileTypes:true})){
+        if(!entry.isDirectory()) continue
+        const root=join(folder,entry.name),file=join(root,'problem.json')
+        try {
+          const info=await fs.lstat(file)
+          if(!info.isFile()||info.size>16*1024**2) continue
+          const {title}=parseMeta((await fs.readFile(file,'utf8')).replace(/^\uFEFF/,''))
+          projects.push({root,title,token:hash(root),id:known.get(root)?.id})
+        } catch {continue}
+      }
+    } catch {return {folder,tasks,projects,warning:'Папка недоступна. Выберите другую папку задач.'}}
+    projects.sort((a,b)=>a.title.localeCompare(b.title,'ru',{numeric:true}))
+    return {folder,tasks:recent,projects}
   }
   async track(root:string,title:string,id?:string){
     const index=await this.list()
@@ -25,7 +65,8 @@ export class Library {
     await store(this.path,index)
   }
   async resolve(token:string){
-    const task=(await this.list()).tasks.find(t=>t.token===token)
+    const {projects,tasks}=await this.catalog()
+    const task=[...projects,...tasks].find(t=>t.token===token)
     if(!task) throw Error('Задача отсутствует в списке.')
     return task
   }

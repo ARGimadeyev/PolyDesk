@@ -81,21 +81,32 @@ export class Workspace {
     const data={...draft,printSections:p?.data.printSections}
     return (p && await this.store.pdf(p.root,previewKey(data)))??renderPdf(data)
   }
+  private async createLocal(data:Request['draft'],source?:Project) {
+    const reserved=await this.library.reserve(data.title)
+    const root=reserved??await this.pick(true)
+    if(!root) return
+    try {return await createProject(root,data,source)}
+    catch(e){
+      if(reserved) await (await import('node:fs/promises')).rmdir(root).catch(()=>{})
+      throw e
+    }
+  }
   private async importZip() {
     const selected=await dialog.showOpenDialog(this.win,{title:'Архив Polygon',properties:['openFile'],
       filters:[{name:'ZIP',extensions:['zip']}]})
     if(selected.canceled || !this.canDiscard()) return
     const {readArchive}=await import('./archive.js')
     const {data,revision,pdf}=await readArchive(selected.filePaths[0])
+    const {folder}=await this.library.list()
     const choice=dialog.showMessageBoxSync(this.win,{type:'question',message:data.title,
       detail:'Ревизия '+(revision??'—')+' · Примеров: '+data.examples.length+
         '\nЯзыки: '+[data.book?.primary??'russian',...Object.keys(data.book?.translations??{})].join(', ')+
-        '\nПеренесём разделы, лимиты и примеры. Вложения, решения и тесты остаются в ZIP.',
-      buttons:['Отмена','Выбрать пустую папку'],cancelId:0,defaultId:1})
+        '\nПеренесём разделы, лимиты и примеры. Вложения, решения и тесты остаются в ZIP.'+(folder?'\nНовая задача в '+folder:''),
+      buttons:['Отмена',folder?'Импортировать':'Выбрать пустую папку'],cancelId:0,defaultId:1})
     if(choice!==1) return
-    const root=await this.pick(true)
-    if(!root) return
-    const project=await createProject(root,data)
+    const project=await this.createLocal(data)
+    if(!project) return
+    const {root}=project
     if(pdf && (data.book?.primary??'russian')==='russian') try {await this.store.cachePdf(root,previewKey(project.data),pdf)}
     catch {this.warning='Исходный PDF не сохранён. Предпросмотр потребует локальной сборки.'}
     return this.saved(project)
@@ -302,7 +313,7 @@ export class Workspace {
     if(action==='package') return this.packageZip(request.auth)
     if(action==='tasks'||action==='chooseFolder') {
       if(action==='chooseFolder') await this.chooseFolder()
-      return {kind:'tasks' as const,...await this.library.list()}
+      return {kind:'tasks' as const,...await this.library.catalog()}
     }
     if(action==='drafts'||action==='stash'||action==='recover'||action==='taskDraft') {
       const scoped=p&&!this.example&&!p.readonly ? new Storage(join(app.getPath('userData'),'versions',hash(p.root))) : undefined
@@ -355,9 +366,8 @@ export class Workspace {
     }
     if(p?.readonly) throw Error('Проект доступен только для чтения.')
     if(action==='copy'||(action==='save'&&(!p||this.example))) {
-      const root=await this.pick(true)
-      if(!root) return
-      const created=await createProject(root,request.draft,p)
+      const created=await this.createLocal(request.draft,p)
+      if(!created) return
       if(!p && this.draftId) await this.store.clearDraft(this.draftId).catch(()=>{})
       return this.saved(created)
     }
