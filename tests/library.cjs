@@ -1,0 +1,93 @@
+const assert=require('node:assert/strict')
+const fs=require('node:fs/promises')
+const os=require('node:os')
+const path=require('node:path')
+const {launch}=require('./launch.cjs')
+const {makeArchive}=require('./archive.cjs')
+async function test(){
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'PolyDesk коллекция '))
+  const out=path.join(dir,'полный.zip')
+  const file=path.join(dir,'source.zip')
+  await makeArchive(file)
+  const {app,page,close,errors}=await launch()
+  const at=id=>page.locator('#'+id)
+  const click=async id=>{await at(id).click();await page.locator('#open:enabled').waitFor()}
+  const text=at('text')
+  try {
+    await app.evaluate(({dialog},{dir,out,bytes})=>{
+      globalThis.writes=[]
+      globalThis.prompts=[]
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[dir]})
+      dialog.showSaveDialog=async()=>({canceled:false,filePath:out})
+      dialog.showMessageBoxSync=(_win,options)=>{globalThis.prompts.push(options);return 1}
+      globalThis.fetch=async (url,{body})=>{
+        const method=url.split('/').pop()
+        const id=Number(body.get('problemId')||body.get('id'))
+        globalThis.writes.push(method)
+        if(method==='problem.package'&&body.get('type')==='linux'&&body.get('packageId')==='31')
+          return new Response(Buffer.from(bytes,'base64'))
+        const result={
+          'problems.list':[{id,owner:'user',name:'task',accessType:'WRITE',revision:8,workingCopyRevision:8,modified:false}],
+          'problem.packages':[{id:31,revision:7,type:'linux',state:'READY'}],
+          'problem.info':{timeLimit:1000,memoryLimit:128},
+          'problem.statements':{russian:{name:'Задача '+id,legend:'Текст '+id,input:'a',output:'b'}}
+        }[method]
+        if(!result) throw Error(method)
+        return Response.json({status:'OK',result})
+      }
+    },{dir,out,bytes:(await fs.readFile(file)).toString('base64')})
+    await text.fill('Черновик без папки')
+    await page.getByText('Черновик сохранён').waitFor()
+    await click('new')
+    assert.match(await app.evaluate(()=>globalThis.prompts.pop().detail),/Черновики/)
+    await click('tasks')
+    await click('chooseFolder')
+    await click('dismiss')
+    await click('cloud')
+    await at('problemId').fill('123')
+    await at('key').fill('fake')
+    await at('secret').fill('secret')
+    await click('package')
+    assert.match(await app.evaluate(()=>globalThis.prompts.pop().detail),/старее/)
+    assert.deepEqual(await fs.readFile(out),await fs.readFile(file))
+    await click('download')
+    assert.equal(await text.inputValue(),'Текст 123')
+    await text.fill('Первая правка')
+    await click('drafts')
+    await click('stash')
+    await click('dismiss')
+    await text.fill('Вторая правка')
+    await click('save')
+    await click('cloud')
+    await click('download')
+    assert.equal(await text.inputValue(),'Вторая правка')
+    assert.match(await at('alert').innerText(),/сравн/i)
+    await click('cloud')
+    await at('problemId').fill('124')
+    await click('forget')
+    assert.equal(await at('problemId').inputValue(),'124')
+    await at('key').fill('test')
+    await at('secret').fill('fake')
+    await click('download')
+    assert.equal(await text.inputValue(),'Текст 124')
+    await click('drafts')
+    assert.equal(await page.locator('#details .taskDraft').count(),0)
+    await click('dismiss')
+    await click('tasks')
+    assert.equal(await page.locator('#details .task').count(),2)
+    if(process.env.LIBRARY_PREVIEW) await page.screenshot({path:process.env.LIBRARY_PREVIEW})
+    await page.locator('#details .task').filter({hasText:'Задача 123'}).click()
+    await page.locator('#panel').waitFor({state:'hidden'})
+    assert.equal(await text.inputValue(),'Вторая правка')
+    await click('drafts')
+    await page.locator('#details .taskDraft').first().click()
+    await page.locator('#panel').waitFor({state:'hidden'})
+    assert.equal(await text.inputValue(),'Первая правка')
+    assert.equal(await fs.readFile(path.join(dir,'polygon-123/statement/ru/legend.tex'),'utf8'),'Вторая правка')
+    assert.equal(await fs.readFile(path.join(dir,'polygon-124/statement/ru/legend.tex'),'utf8'),'Текст 124')
+    assert.deepEqual(await app.evaluate(()=>globalThis.writes.filter(m=>/save|build|update|commit/.test(m))),[])
+    assert.deepEqual(errors,[])
+    console.log('OK: drafts, library, ZIP with tests, repeated download, switching isolated tasks')
+  } finally {await close();await fs.rm(dir,{recursive:true,force:true})}
+}
+test().catch(error=>{console.error(error);process.exitCode=1})

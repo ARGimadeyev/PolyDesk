@@ -1,7 +1,7 @@
 import fs = require('node:fs/promises')
 import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
-import {checkFields, checkDraft, parseMeta, type Draft, type Problem} from './model'
+import {checkExamples, type LocalExamples, checkFields, checkDraft, parseMeta, type Draft, type Problem} from './model'
 
 const meta = 'problem.json'
 const sections = ['legend', 'input', 'output', 'notes'] as const
@@ -50,17 +50,50 @@ export async function openProject(root: string): Promise<Project> {
   return {root, data, original, readonly:info.formatVersion > 1}
 }
 
+type LocalDraft = Draft & Partial<Problem> & LocalExamples
+
+export function examplesChanged(d:LocalExamples, p:Project) {
+  if (d.examples === undefined) return false
+  checkExamples(d.examples)
+  const old = p.data.examples
+  return !!d.exampleExtras || d.examples.length !== old.length || d.examples.some(({input,output},i) =>
+    input !== old[i].input || output !== old[i].output || (d.exampleSources && d.exampleSources[i] !== i))
+}
+
 // Keep original number tokens in extension fields, including integers outside JS precision.
-function metadata(draft: Draft & Partial<Problem>, source?: Project) {
-  if (!source) return json({formatVersion:1, ...limits(draft), language:'ru', examples:draft.examples ?? []})
-  const raw = source.original.get(meta)!.replace(/^\uFEFF/, '')
+function lossless(raw:string) {
   const native = JSON as JSON & { rawJSON(value:string):unknown }
-  const info = JSON.parse(raw, (_key, value, context?: {source:string}) =>
+  return JSON.parse(raw, (_key, value, context?: {source:string}) =>
     typeof value === 'number' && context ? native.rawJSON(context.source) : value)
+}
+function previous(source:Project) {
+  return lossless(source.original.get(meta)!.replace(/^\uFEFF/, ''))
+}
+export function snapshotExamples(source:Project,draft:LocalExamples) {
+  const rows=previous(source).examples
+  return draft.examples?.map((_,i)=>{
+    if(draft.exampleExtras) return draft.exampleExtras[i]
+    const row=draft.exampleSources?draft.exampleSources[i]:i
+    if(row===null || !rows[row]) return null
+    const {input,output,...extra}=rows[row]
+    return Object.keys(extra).length?JSON.stringify(extra):null
+  })
+}
+function metadata(draft: LocalDraft, source?: Project) {
+  if (draft.examples !== undefined) checkExamples(draft.examples)
+  if (!source) return json({formatVersion:1,...limits(draft),language:'ru',examples:draft.examples??[]})
+  const info=previous(source)
+  if (draft.examples) {
+    info.examples=draft.examples.map(({input,output},i)=>{
+      const row=draft.exampleSources?draft.exampleSources[i]:i
+      const extra=draft.exampleExtras?lossless(draft.exampleExtras[i]??'{}'):row===null?{}:info.examples[row]
+      return {...extra,input,output}
+    })
+  }
   return json({...info,...limits(draft)})
 }
 
-export async function createProject(root: string, draft: Draft & Partial<Problem>, source?: Project) {
+export async function createProject(root: string, draft: LocalDraft, source?: Project) {
   if (source?.readonly) throw Error('Новая версия формата доступна только для чтения.')
   checkDraft(draft)
   const content = metadata(draft, source)
@@ -156,14 +189,16 @@ async function replaceFiles(p: Project, changes: Map<string,string>) {
   }
 }
 
-export async function saveProject(p: Project, d: Draft & Partial<Problem>): Promise<Project> {
+export async function saveProject(p: Project, d: LocalDraft): Promise<Project> {
   if (p.readonly) throw Error('Новая версия формата доступна только для чтения.')
   const data = {...p.data, ...limits(d)}
   for (const k of sections) data[k] = lf(d[k] ?? p.data[k])
   checkFields(data)
   const changes = new Map<string,string>()
-  if (json(limits(d)) !== json(limits(p.data))) {
-    changes.set(meta, metadata(d, p))
+  if (examplesChanged(d,p) || json(limits(d)) !== json(limits(p.data))) {
+    const raw = metadata(d,p)
+    data.examples = parseMeta(raw).examples
+    changes.set(meta, raw)
   }
   for (const k of sections) if (data[k] !== p.data[k]) changes.set(section(k), data[k])
   if (!changes.size) return p

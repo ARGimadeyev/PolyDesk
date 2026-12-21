@@ -21,6 +21,7 @@ async function test() {
     window: {setTimeout() {}, desk: {dirty() {}, async run(action, args) { request = args; return reply }}},
     clearTimeout() {}, HTMLInputElement: class {}, HTMLTextAreaElement: class {},
   })
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../dist/examples.js'), 'utf8'), context)
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../dist/editor.js'), 'utf8'), context)
   const save = () => vm.runInContext("run('save')", context)
   reply = undefined

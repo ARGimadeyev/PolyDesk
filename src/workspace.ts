@@ -1,7 +1,9 @@
 import {join,basename} from 'node:path'
-import {app,dialog,type BrowserWindow} from 'electron'
-import {checkFields, fields, keys, type Key, type Fields} from './model'
-import {createProject,openProject,saveProject,type Project} from './project'
+import {Library} from './library'
+import {Vault} from './vault'
+import {app,safeStorage,dialog,type BrowserWindow} from 'electron'
+import {type LocalExamples, checkFields, fields, keys, type Key, type Fields} from './model'
+import {snapshotExamples,examplesChanged,createProject,openProject,saveProject,type Project} from './project'
 import {changes,origins,effects,hash,mergeFields,resolveFields,Storage,type Choices,type Merge} from './versions'
 import {Polygon,syncStatus,pushBlock,pushChanges,sameRemote,type Remote,type Credentials} from './polygon'
 
@@ -15,7 +17,7 @@ type Preview = {
   reviewed?:{result:Fields;target?:Fields}
 }
 export type Request = {
-  draft:Fields
+  draft:Fields & LocalExamples
   version?:string
   choices?:Choices
   selected?:Key[]
@@ -26,6 +28,8 @@ export class Workspace {
   project?:Project
   example=false
   private store=new Storage(join(app.getPath('userData'),'versions'))
+  private library=new Library(app.getPath('userData'))
+  private vault=new Vault(app.getPath('userData'),safeStorage)
   private preview?:Preview
   private draftId?:string
   private auth?:Credentials
@@ -44,7 +48,12 @@ export class Workspace {
   private async record(p:Project,data:Fields=p.data) {
     await this.store.record(p.root,data)
   }
-  private async saved(p:Project) {
+  private async track(p:Project,id?:string) {
+    try {await this.library.track(p.root,p.data.title,id)}
+    catch {this.warning='Список задач недоступен. Откройте задачу через «Открыть папку».'}
+  }
+  private async saved(p:Project,id?:string) {
+    await this.track(p,id)
     this.draftId=undefined
     this.project=p
     this.example=false
@@ -71,11 +80,13 @@ export class Workspace {
     const {data,revision}=await readArchive(selected.filePaths[0])
     const choice=dialog.showMessageBoxSync(this.win,{type:'question',message:data.title,
       detail:'Ревизия '+(revision??'—')+' · Примеров: '+data.examples.length+
-        '\nИмпортируем русское условие, лимиты и примеры. Другие языки, разбор, оценивание, вложения, решения и тесты останутся в исходном ZIP.',
+        '\nИмпортируем русское условие, лимиты и примеры. Другие языки, разбор, вложения, решения и тесты останутся в исходном ZIP.',
       buttons:['Отмена','Выбрать пустую папку'],cancelId:0,defaultId:1})
     if(choice!==1) return
     const root=await this.pick(true)
-    if(root) return this.saved(await createProject(root,data))
+    if(!root) return
+    const project=await createProject(root,data)
+    return this.saved(project)
   }
   private connect(auth?:Credentials) {
     if(!auth) throw Error('Укажите параметры подключения.')
@@ -90,11 +101,15 @@ export class Workspace {
     const disk=await openProject(p.root)
     if(disk.readonly) throw Error('Папка теперь доступна только для чтения.')
     if(source!=='disk') ensureDisk(p,disk)
+    if(source==='disk' && examplesChanged(request.draft,p) &&
+      JSON.stringify(p.data.examples)!==JSON.stringify(disk.data.examples))
+      throw Error('Примеры изменены и на диске, и в редакторе. Сохраните копию, чтобы не потерять правки.')
     const local=fields(request.draft)
     checkFields(local)
     let common:Fields|null=p.data
     let other:Fields=fields(disk.data)
     let remote:Remote|undefined,identity:string|undefined
+    let bindingReason=''
     let sync:Preview['sync']
     if(source==='history') {
       other=await this.store.version(p.root,request.version!)
@@ -105,15 +120,16 @@ export class Workspace {
       remote=await conn.api.read()
       this.auth=conn.session
       identity=conn.identity
-      const base=await this.store.common(p.root,identity)
+      const {base,reason}=await this.store.binding(p.root,identity)
+      bindingReason=reason
       common=base?.data??null
       sync=syncStatus(base,local,remote)
       other=remote.data
     }
     const merge=mergeFields(common,local,other)
     this.preview={source,merge,disk,remote,identity,sync}
-    if(remote && sync) return {kind:'comparison' as const,remote,sync,
-      origins:origins(common,local,other),conflicts:merge.conflicts.map(key=>({key,local:local[key],other:other[key]}))}
+    if(remote && sync) return {kind:'comparison' as const,remote,sync,bindingReason,
+      origins:origins(common,local,other),conflicts:merge.conflicts.map(key=>({key,local:local[key],other:other[key],fragments:merge.fragments[key]}))}
     return {kind:'preview' as const,source,merge,diff:changes(local,other)}
   }
   private current(request:Request,p:Project) {
@@ -172,23 +188,109 @@ export class Workspace {
       ensureDisk(disk,await openProject(disk.root))
       await this.record(disk)
       await this.record(disk,request.draft)
-      const next=await saveProject(disk,result)
+      const {examples,exampleSources,exampleExtras}=request.draft
+      const next=await saveProject(disk,examplesChanged(request.draft,p)?{...result,examples,exampleSources,exampleExtras}:result)
       if(identity && base) {
         try {await this.store.bind(p.root,identity,base.data,base.working)}
         catch {this.warning='Не удалось сохранить общую версию. При следующем сравнении проверьте все различия.'}
       }
-      return this.saved(next)
+      return this.saved(next,remote && String(remote.id))
     } catch (e) {
-      if(push) throw Error('Polygon принял изменения, но локальное сохранение не завершилось. Сравните заново.')
+      if(push) throw Error('Polygon принял изменения, но локальное сохранение не завершилось. Сравните заново. '+(e instanceof Error?e.message:''))
       throw e
     }
   }
 
+  private async chooseFolder(){
+    const result=await dialog.showOpenDialog(this.win,{title:'Рабочая папка PolyDesk',
+      buttonLabel:'Выбрать папку',properties:['openDirectory','createDirectory']})
+    if(result.canceled) return false
+    await this.library.choose(result.filePaths[0])
+    return true
+  }
+  private async access() {
+    const stored=await this.vault.exists()
+    let message=''
+    if(!this.auth && stored) {
+      const pair=await this.vault.read().catch(()=>undefined)
+      if(pair) this.auth={...pair,id:''}
+      else message='Не удалось открыть сохранённый ключ. Введите данные вручную.'
+    }
+    const task=this.project && (await this.library.list()).tasks.find(t=>t.root===this.project?.root)
+    return {kind:'access' as const,available:!!this.auth,stored,message,id:task?.id}
+  }
+  private async packageZip(auth?:Credentials) {
+    const {api,session}=this.connect(auth)
+    const plan=await api.packageInfo()
+    this.auth=session
+    const choice=dialog.showMessageBoxSync(this.win,{type:'question',message:'Готовый пакет задачи #'+session.id,
+      detail:plan.detail,buttons:['Отмена','Скачать ZIP с тестами'],cancelId:0,defaultId:0})
+    if(choice!==1) return
+    const out=await dialog.showSaveDialog(this.win,{title:'Сохранить архив с тестами',
+      defaultPath:'polygon-'+session.id+'-r'+plan.revision+'.zip',filters:[{name:'ZIP',extensions:['zip']}]})
+    if(out.canceled||!out.filePath) return
+    if(!out.filePath.toLowerCase().endsWith('.zip')) throw Error('Укажите имя с расширением .zip.')
+    const count=await api.downloadPackage(plan,out.filePath)
+    return {kind:'archive' as const,count,revision:plan.revision}
+  }
+  private async download(auth?:Credentials) {
+    if(!auth || !/^[1-9]\d{0,14}$/.test(auth.id)) throw Error('Укажите ID задачи.')
+    const dest=await this.library.destination(auth.id)??(await this.chooseFolder()?await this.library.destination(auth.id):undefined)
+    if(!dest) return
+    const {root,existing}=dest
+    if(existing && this.project?.root===root)
+      return {kind:'existing' as const}
+    if(!this.canDiscard()) return
+    if(existing) {
+      const project=await openProject(root)
+      this.warning='Открыта существующая задача. Выберите «Polygon API» и сравните изменения.'
+      return this.saved(project,auth.id)
+    }
+    const {api,identity,session}=this.connect(auth)
+    const remote=await api.read()
+    this.auth=session
+    const next=await createProject(root,remote.data)
+    try {await this.store.bind(root,identity,remote.data,remote.working)}
+    catch {this.warning='Общая версия недоступна. При следующем сравнении проверьте все различия.'}
+    return this.saved(next,session.id)
+  }
   async handle(action:string,request:Request) {
     const p=this.project
-    if(action==='drafts') return {kind:'drafts' as const,list:await this.store.drafts()}
-    if(action==='recover') {
+    if(action==='cloud') return this.access()
+    if(action==='remember') {
+      const pair=request.auth
+      if(!pair?.key||!pair.secret) throw Error('Введите ключ и секрет, чтобы их запомнить.')
+      const stored=await this.vault.save(pair)
+      this.auth={id:pair.id,key:pair.key,secret:pair.secret}
+      return {...await this.access(),message:stored?'Ключ защищён хранилищем ОС.':
+        'Хранилище ОС недоступно. Новые данные используются только до закрытия приложения.'}
+    }
+    if(action==='forget'){
+      this.auth=undefined
+      this.preview=undefined
+      await this.vault.forget()
+      return this.access()
+    }
+    if(action==='package') return this.packageZip(request.auth)
+    if(action==='tasks'||action==='chooseFolder') {
+      if(action==='chooseFolder') await this.chooseFolder()
+      return {kind:'tasks' as const,...await this.library.list()}
+    }
+    if(action==='drafts'||action==='stash'||action==='recover'||action==='taskDraft') {
+      const scoped=p&&!this.example&&!p.readonly ? new Storage(join(app.getPath('userData'),'versions',hash(p.root))) : undefined
+      if(action==='stash'){
+        if(!scoped) throw Error('Сначала сохраните задачу в папку.')
+        await scoped.writeDraft(undefined,{...request.draft,exampleExtras:snapshotExamples(p!,request.draft)})
+      }
+      if(action==='drafts'||action==='stash')
+        return {kind:'drafts' as const,list:await this.store.drafts(),attached:await scoped?.drafts()}
       if(!this.canDiscard()) return
+      if(action==='taskDraft'){
+        if(!scoped) throw Error('Откройте папку задачи.')
+        const data=await scoped.readDraft(request.version!)
+        this.preview=undefined
+        return {...this.state(),recovery:data}
+      }
       const data=await this.store.readDraft(request.version!)
       this.project=undefined
       this.draftId=request.version
@@ -200,24 +302,13 @@ export class Workspace {
       this.draftId=await this.store.writeDraft(this.draftId,request.draft)
       return {kind:'drafted' as const}
     }
-    if(action==='forget') {this.auth=undefined; this.preview=undefined; return {kind:'forgot' as const}}
     if(action==='zip') return this.importZip()
-    if(action==='download') {
-      if(!this.canDiscard()) return
-      const {api,identity,session}=this.connect(request.auth)
-      const remote=await api.read()
-      this.auth=session
-      const root=await this.pick(true)
-      if(!root) return
-      const next=await createProject(root,remote.data)
-      try {await this.store.bind(root,identity,remote.data,remote.working)}
-      catch {this.warning='Общая версия недоступна. При следующем сравнении проверьте все различия.'}
-      return this.saved(next)
-    }
-    if(action==='open'||action==='sample'||action==='new') {
-      const root=action==='open'?await this.pick(false):undefined
+    if(action==='download') return this.download(request.auth)
+    if(action==='open'||action==='task'||action==='sample'||action==='new') {
+      const root=action==='task'?(await this.library.resolve(request.version!)).root:action==='open'?await this.pick(false):undefined
       if((!root&&action==='open')||!this.canDiscard()) return
       this.project=action==='new'?undefined:await openProject(root??join(__dirname,'../examples/sum'))
+      if(root&&this.project) await this.track(this.project,await this.store.problemId(root).catch(()=>undefined))
       this.draftId=undefined
       this.example=action==='sample'
       this.preview=undefined

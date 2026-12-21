@@ -34,13 +34,43 @@ function group(parent:HTMLElement,id:string,title:string,diff:Delta,selectable=f
   }
 }
 
-function choice(article:HTMLElement,key:keyof EditorFields,other:string) {
-  const select=add(article,'select','')
-  select.dataset.key=key
-  select.setAttribute('aria-label',labels[key])
-  select.add(new Option('Выберите версию поля целиком',''))
-  select.add(new Option('Оставить мой вариант','local'))
-  select.add(new Option('Взять вариант из источника «'+other+'»','other'))
+function choice(article:HTMLElement,key:keyof EditorFields,source:string,local:string|number,other:string|number,
+                fragments:PreviewData['merge']['fragments'][keyof EditorFields],hasBase=true) {
+  const parts=fragments??[{id:key,line:0,local:[String(local)],other:[String(other)]}]
+  const controls=new Map<string,HTMLSelectElement>()
+  if(!fragments && sections.some(k=>k===key) && hasBase)
+    add(article,'small','Больше 1500 строк. Выберите раздел целиком.')
+  for(const part of parts) {
+    if(Array.isArray(part)) continue
+    const heading=part.line?'Фрагмент со строки '+part.line+' общей версии':'Поле целиком'
+    add(article,'h4',heading)
+    const sides=add(article,'div','')
+    sides.className='sides'
+    for(const [name,lines] of [['В редакторе',part.local],[source==='диск'?'На диске':'В Polygon',part.other]] as const) {
+      const col=add(sides,'div','')
+      add(col,'small',name)
+      add(col,'pre',lines.length?lines.map(s=>s||'⟨пустая строка⟩').join('\n'):'⟨удалено⟩')
+    }
+    const select=add(article,'select','')
+    controls.set(part.id,select)
+    select.dataset.key=part.id
+    select.setAttribute('aria-label',labels[key]+' · '+heading)
+    select.add(new Option(part.line?'Выберите версию фрагмента':'Выберите версию поля целиком',''))
+    select.add(new Option('Оставить мой вариант','local'))
+    select.add(new Option('Взять вариант из источника «'+source+'»','other'))
+    select.onchange=updatePreview
+  }
+  add(article,'h4','Предпросмотр результата')
+  const preview=add(article,'pre','')
+  preview.className='merged'
+  function updatePreview() {
+    preview.textContent=parts.flatMap(part=>{
+      if(Array.isArray(part)) return part
+      const side=controls.get(part.id)!.value
+      return side==='local'||side==='other'?part[side]:['⟨выберите вариант⟩']
+    }).join('\n')||'⟨пусто⟩'
+  }
+  updatePreview()
 }
 
 function overview() {
@@ -71,19 +101,12 @@ function comparison(plan:Extract<Reply,{kind:'comparison'}>) {
     add(details,'small','Обе стороны сравниваются с последней общей версией. Минус означает удаление, плюс — добавление.')
     group(details,'mine','Твои правки',origins.mine,sync.push)
     group(details,'theirs','Правки в Polygon',origins.theirs)
-  } else add(details,'p','Нет общей версии для этой папки, ключа и ID. Для каждого различия выберите вариант.').className='blocked'
+  } else add(details,'p','Нет общей версии. '+plan.bindingReason+' Выберите вариант для каждого различия. Pull свяжет папку с этим ключом и ID.').className='blocked'
   add(details,'h3','Конфликты · '+conflicts.length)
-  for(const {key,local,other} of conflicts) {
+  for(const {key,local,other,fragments} of conflicts) {
     const article=add(details,'article','')
     add(article,'b',labels[key])
-    const sides=add(article,'div','')
-    sides.className='sides'
-    for(const [name,value] of [['В редакторе',local],['В Polygon',other]] as const) {
-      const col=add(sides,'div','')
-      add(col,'small',name)
-      add(col,'pre',String(value)||'⟨пусто⟩')
-    }
-    choice(article,key,'Polygon')
+    choice(article,key,'Polygon',local,other,fragments,!!origins)
   }
 }
 
@@ -104,6 +127,7 @@ function showImpact(plan:Extract<Reply,{kind:'impact'}>) {
     if(kept.length) add(impact,'p','Останутся только в папке — '+kept.join(', ')+'.')
   }
   else add(impact,'p','Сохранится объединённый результат. В Polygon ничего не отправится.')
+  if(examplesEdited()) add(impact,'p','Правки примеров сохранятся только в локальной папке.')
   add(impact,'small','− Что исчезнет · + Что добавится')
   if(push) group(impact,'impactServer','Что поменяется в Polygon',server)
   group(impact,'impactDisk','Что поменяется на диске',disk)

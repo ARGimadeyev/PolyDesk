@@ -177,3 +177,23 @@ test('новая совместимая версия открывается то
   await assert.rejects(createProject(await fixture(t,true),draft,p))
   assert.equal(await fs.readFile(manifest(root),'utf8'),newer)
 })
+
+test('правка, удаление и копирование примеров сохраняют пробелы и расширения оставшейся пары',async t=>{
+  const root=await fixture(t), dest=await fixture(t,true)
+  const raw=await fs.readFile(manifest(root),'utf8')
+  await fs.writeFile(manifest(root),raw.replace('[','[{"input":"a","output":"b","id":9},').replace('"input": "2','"id":9007199254740993,"input": "2'))
+  const p=await openProject(root)
+  const examples=[{input:'  \n2 3\n',output:'5\n'},{input:'',output:'\t'}]
+  const edited={...edit(p),examples,exampleSources:[1,null]}
+  await createProject(dest,edited,p)
+  const saved=await saveProject(p,edited)
+  for(const dir of [root,dest]){
+    const text=await fs.readFile(manifest(dir),'utf8')
+    assert.match(text,/9007199254740993/)
+    assert.deepEqual(JSON.parse(text).examples,[{...examples[0],id:Number('9007199254740993')},examples[1]])
+  }
+  assert.deepEqual(saved.data,(await openProject(root)).data)
+  await assert.rejects(saveProject(saved,{...draft,examples:[{input:3}]}),/examples/)
+  await saveProject(saved,{...draft,examples:[]})
+  assert.deepEqual((await openProject(root)).data.examples,[])
+})

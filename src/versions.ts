@@ -2,8 +2,8 @@ import fs = require('node:fs/promises')
 import {join} from 'node:path'
 import {createHash, randomUUID} from 'node:crypto'
 import {diffLines} from 'diff'
-import {merge} from 'node-diff3'
-import {keys, fields, checkFields, type Fields, type Key} from './model'
+import {checkExamples, type LocalExamples, type Problem, keys, fields, checkFields, type Fields, type Key} from './model'
+import {diff3Merge,diffIndices} from 'node-diff3'
 
 // Terminate every logical line, including an empty last line, for display only.
 // Appending a new line must not turn the previous last line into a deletion.
@@ -20,8 +20,39 @@ export function changes(a:Fields,b:Fields) {
   })
 }
 
+type Fragment = string[] | {id:string;line:number;local:string[];other:string[]}
+const lineLimit=1500
+
+function mergeLines(key:Key,[local,base,other]:string[][]):Fragment[] {
+  const parts:Fragment[]=[]
+  for(const {ok,conflict} of diff3Merge(local,base,other)) {
+    if(ok) { parts.push(ok); continue }
+    const {a,b,o,oIndex}=conflict
+    function addConflict(start:number,end?:number) {
+      const line=oIndex+start+1
+      parts.push({id:key+':'+line,line,local:a.slice(start,end),other:b.slice(start,end)})
+    }
+    // diff3 groups adjacent edits. Only refine replacements that preserve line alignment.
+    if([a,b].some(lines=>lines.length!==o.length ||
+        diffIndices(o,lines).some(d=>d.buffer1[1]!==d.buffer2[1]))) {
+      addConflict(0)
+      continue
+    }
+    let start=0
+    for(let i=0;i<o.length;i++) {
+      if(a[i]!==b[i] && a[i]!==o[i] && b[i]!==o[i]) continue
+      if(start<i) addConflict(start,i)
+      parts.push([a[i]===o[i]?b[i]:a[i]])
+      start=i+1
+    }
+    if(start<o.length) addConflict(start)
+  }
+  return parts
+}
+
 export function mergeFields(base:Fields|null,local:Fields,other:Fields) {
   const result=fields(local), conflicts:Key[]=[]
+  const fragments:Partial<Record<Key,Fragment[]>>={}
   for(const key of keys) {
     if(local[key]===other[key] || base && other[key]===base[key]) continue
     if(base && local[key]===base[key]) {
@@ -29,25 +60,31 @@ export function mergeFields(base:Fields|null,local:Fields,other:Fields) {
       continue
     }
     if(base && (key==='legend'||key==='input'||key==='output'||key==='notes')) {
-      const parts=[local[key],base[key],other[key]].map(s=>s.split('\n'))
-      if(parts.every(lines=>lines.length<=1500)) {
-        const merged=merge(parts[0],parts[1],parts[2])
-        if(!merged.conflict) { result[key]=merged.result.join('\n'); continue }
+      const parts=[local[key],base[key],other[key]].map(s=>s.split('\n',lineLimit+1))
+      if(parts.every(lines=>lines.length<=lineLimit)) {
+        const pieces=mergeLines(key,parts)
+        if(pieces.every(Array.isArray)) { result[key]=pieces.flat().join('\n'); continue }
+        fragments[key]=pieces
       }
     }
     conflicts.push(key)
   }
-  return {result,conflicts,local,other}
+  return {result,conflicts,local,other,fragments}
 }
 
 export type Merge = ReturnType<typeof mergeFields>
-export type Choices = Partial<Record<Key,'local'|'other'>>
+export type Choices = Partial<Record<string,'local'|'other'>>
 export function resolveFields(m:Merge,choices:Choices) {
   const result=fields(m.result)
+  function side(id:string) {
+    const value=choices[id]
+    if(value!=='local' && value!=='other') throw Error('Выберите вариант для каждого конфликта.')
+    return value
+  }
   for(const k of m.conflicts) {
-    const side=choices[k]
-    if(side!=='local' && side!=='other') throw Error('Выберите версию каждого спорного поля.')
-    Object.assign(result,{[k]:m[side][k]})
+    const pieces=m.fragments[k]
+    const value=pieces?pieces.flatMap(p=>Array.isArray(p)?p:p[side(p.id)]).join('\n'):m[side(k)][k]
+    Object.assign(result,{[k]:value})
   }
   checkFields(result)
   return result
@@ -76,11 +113,11 @@ export function effects(merge:Merge,choices:Choices,disk:Fields,selected?:Key[])
 
 export const hash=(s:string)=>createHash('sha256').update(s).digest('hex')
 const fileId=/^\d{13}-[\da-f-]{36}$/
-async function load(path:string) {
+export async function load(path:string) {
   try {return JSON.parse(await fs.readFile(path,'utf8'))}
   catch(e) {if ((e as NodeJS.ErrnoException).code==='ENOENT') return null; throw e}
 }
-async function store(path:string,value:unknown) {
+export async function store(path:string,value:unknown) {
   const temp=path+'.'+randomUUID()
   await fs.writeFile(temp,JSON.stringify(value),{mode:0o600,flag:'wx'})
   try {await fs.rename(temp,path)} finally {await fs.unlink(temp).catch(()=>{})}
@@ -119,10 +156,12 @@ export class Storage {
     if(!fileId.test(id)) throw Error('Неизвестный черновик.')
     return join(this.dir,'drafts',id)
   }
-  async writeDraft(id:string|undefined,data:Fields) {
+  async writeDraft(id:string|undefined,data:Fields & LocalExamples) {
     const name=id??(Date.now()+'-'+randomUUID())
     await fs.mkdir(join(this.dir,'drafts'),{recursive:true,mode:0o700})
-    await store(this.draftPath(name),fields(data))
+    const examples=data.examples===undefined?[]:data.examples
+    checkExamples(examples)
+    await store(this.draftPath(name),{...fields(data),examples,exampleExtras:data.exampleExtras})
     return name
   }
   async drafts() {
@@ -132,23 +171,34 @@ export class Storage {
     const rows=await Promise.all(names.map(async id=>({id,time:(await fs.stat(this.draftPath(id))).mtimeMs})))
     return rows.sort((a,b)=>b.time-a.time)
   }
-  async readDraft(id:string):Promise<Fields> {
+  async readDraft(id:string):Promise<Problem & LocalExamples> {
     const data=await load(this.draftPath(id))
     if(!data || keys.some(k=>k!=='timeLimitMs'&&k!=='memoryLimitMb'&&typeof data[k]!=='string'))
       throw Error('Повреждён черновик.')
-    return fields(data)
+    const examples=data.examples===undefined?[]:data.examples
+    checkExamples(examples)
+    return {...fields(data),examples,...(data.exampleExtras && {exampleExtras:data.exampleExtras})}
   }
   async clearDraft(id:string) {
     await fs.unlink(this.draftPath(id))
+  }
+  async problemId(root:string):Promise<string|undefined> {
+    const ref=await load(join(this.dir,hash(root),'polygon.json'))
+    return typeof ref?.identity==='string'?ref.identity.match(/\/([1-9]\d{0,14})$/)?.[1]:undefined
   }
   async bind(root:string,identity:string,data:Fields,revision?:number) {
     await store(join(await this.folder(root),'polygon.json'),{identity,data:fields(data),revision})
   }
   async common(root:string,identity:string) {
+    return (await this.binding(root,identity)).base
+  }
+  async binding(root:string,identity:string) {
     const ref=await load(join(await this.folder(root),'polygon.json'))
-    if(!ref || ref.identity!==identity) return null
+    if(!ref) return {base:null,reason:'В этой папке нет привязки. Перенос или копирование проекта её не переносит.'}
+    if(ref.identity!==identity) return {base:null,reason:ref.identity.split('/')[1]!==identity.split('/')[1]
+      ?'Папка была связана с другим ID задачи.':'Для этой задачи использовался другой ключ API.'}
     checkFields(ref.data)
     const revision:number|null=Number.isSafeInteger(ref.revision)&&ref.revision>0?ref.revision:null
-    return {data:fields(ref.data),revision}
+    return {base:{data:fields(ref.data),revision},reason:''}
   }
 }

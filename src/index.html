@@ -5,6 +5,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <title>PolyDesk</title>
   <link rel="stylesheet" href="style.css">
+  <script defer src="../dist/examples.js"></script>
   <script defer src="../dist/editor.js"></script>
   <script defer src="../dist/comparison.js"></script>
 </head>
@@ -27,6 +28,7 @@
   </svg>
   <aside>
     <div class="brand"><svg viewBox="0 0 34 36" aria-hidden="true"><path fill="#5548df" d="M2 8 17 0l15 8v17l-15 9L2 25Z"/><path fill="#938bfd" d="M2 8 17 0l15 8-15 9Z"/><path fill="#372ba8" d="m17 17 15-9v17l-15 9Z"/><path fill="white" d="m9 12 8-4 8 4-8 5-4-2v9l-4-2Z"/></svg>PolyDesk</div>
+    <button id="tasks"><svg><use href="#folder"/></svg>Задачи</button>
     <button id="new"><svg><use href="#plus"/></svg>Создать задачу</button>
     <button id="open"><svg><use href="#folder"/></svg>Открыть папку</button>
     <button id="zip"><svg><use href="#archiveIcon"/></svg>Импорт ZIP</button>
@@ -69,18 +71,26 @@
           <footer><span id="filename">legend.tex</span><span id="readonly" hidden>Только чтение</span><div class="spacer"></div><span id="length"></span></footer>
         </div>
       </div>
-      <div id="samples" hidden><h2>Примеры</h2><div id="pairs"></div></div>
+      <div id="samples" hidden>
+        <div class="examplesTop"><h2>Примеры</h2><button id="addExample"><svg><use href="#plus"/></svg>Добавить пример</button></div>
+        <p>Примеры сохраняются локально. При синхронизации с Polygon они не отправляются.</p>
+        <div id="pairs"></div>
+      </div>
     </section>
   </main>
   <dialog id="panel" aria-labelledby="heading">
     <div class="panelTop"><h2 id="heading"></h2><button id="dismiss" aria-label="Закрыть">×</button></div>
     <div class="scroll">
       <div id="auth" hidden>
-        <p>Подключение по ID задачи. Ключ и секрет нужны только на время работы приложения. PIN вводится для конкретной задачи.</p>
+        <p>Ключ и секрет действуют до закрытия приложения. Их можно запомнить с защитой ОС. PIN не сохраняется.</p>
         <label>ID задачи<input id="problemId" inputmode="numeric" placeholder="Например, 12345"></label>
         <label>Ключ API<input id="key" type="password" autocomplete="off"></label>
         <label>Секрет API<input id="secret" type="password" autocomplete="off"></label>
         <label>PIN задачи<input id="pin" type="password" autocomplete="off" placeholder="Если требуется"></label>
+        <div class="keyActions">
+          <button id="remember">Запомнить ключ</button>
+          <button id="forget">Забыть ключ</button>
+        </div>
         <p>Синхронизируются название, четыре раздела русского условия и лимиты. Примеры, тесты, решения и другие языки остаются без изменений. Чтение через API может создать вашу рабочую копию на сайте.</p>
       </div>
       <div id="details"></div>
@@ -88,7 +98,9 @@
       <div id="problemError" role="alert"></div>
     </div>
     <div class="actions">
-      <button id="forget">Забыть ключ</button>
+      <button id="chooseFolder">Выбрать рабочую папку</button>
+      <button id="stash">Сохранить черновик задачи</button>
+      <button id="package">ZIP с тестами</button>
       <button id="download">Скачать условие и лимиты</button>
       <button id="polygon" class="primary">Сравнить с Polygon</button>
       <button id="back">← К сравнению</button>
