@@ -13,7 +13,7 @@ async function test() {
     const requests = []
     page.context().on('request', r => { if (/^https?:/.test(r.url())) requests.push(r.url()) })
     await page.locator('#sample').click()
-    await page.locator('#open:enabled').waitFor()
+    await page.locator('#count').filter({hasText:'1'}).waitFor()
     await page.locator('#title').fill('Новая сумма')
     await page.locator('#time').fill('1234')
     await page.locator('#memory').fill('512')
@@ -21,7 +21,8 @@ async function test() {
     await page.locator('#preview').click()
     await page.locator('#alert').filter({hasText:/Не удалось собрать PDF/}).waitFor({timeout:15000})
     await page.locator('#text').fill('Условие $x^2$ и $$\\frac{a}{b}$$')
-    await page.locator('#notes').click()
+    await page.locator('#insert').click()
+    await page.locator('#add-notes').click()
     await page.locator('#text').fill('Подсказка')
     await page.locator('#examples').click()
     await page.getByLabel('Вывод 1',{exact:true}).fill('Новый ответ')

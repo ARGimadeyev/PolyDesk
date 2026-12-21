@@ -10,6 +10,8 @@ import {Polygon,syncStatus,pushBlock,pushChanges,sameRemote,type Remote,type Cre
 
 type Preview = {
   source:'history'|'disk'|'polygon'
+  supplement?:LocalExamples
+  before:string
   merge:Merge
   disk:Project
   remote?:Remote
@@ -46,8 +48,9 @@ export class Workspace {
     })
     return result.canceled?undefined:result.filePaths[0]
   }
-  private async record(p:Project,data:Fields=p.data) {
-    await this.store.record(p.root,data)
+  private async record(p:Project,data:Fields & LocalExamples=p.data) {
+    await this.store.record(p.root,{...data,examples:data.examples?.map(({input,output})=>({input,output})),
+      exampleExtras:snapshotExamples(p,data)})
   }
   private async track(p:Project,id?:string) {
     try {await this.library.track(p.root,p.data.title,id)}
@@ -86,13 +89,14 @@ export class Workspace {
     const {data,revision,pdf}=await readArchive(selected.filePaths[0])
     const choice=dialog.showMessageBoxSync(this.win,{type:'question',message:data.title,
       detail:'Ревизия '+(revision??'—')+' · Примеров: '+data.examples.length+
-        '\nИмпортируем русское условие, лимиты и примеры. Оценивание и взаимодействие сохраняются для PDF. Другие языки, разбор, вложения, решения и тесты останутся в исходном ZIP.',
+        '\nЯзыки: '+[data.book?.primary??'russian',...Object.keys(data.book?.translations??{})].join(', ')+
+        '\nПеренесём разделы, лимиты и примеры. Вложения, решения и тесты остаются в ZIP.',
       buttons:['Отмена','Выбрать пустую папку'],cancelId:0,defaultId:1})
     if(choice!==1) return
     const root=await this.pick(true)
     if(!root) return
     const project=await createProject(root,data)
-    if(pdf) try {await this.store.cachePdf(root,previewKey(project.data),pdf)}
+    if(pdf && (data.book?.primary??'russian')==='russian') try {await this.store.cachePdf(root,previewKey(project.data),pdf)}
     catch {this.warning='Исходный PDF не сохранён. Предпросмотр потребует локальной сборки.'}
     return this.saved(project)
   }
@@ -119,11 +123,27 @@ export class Workspace {
     let remote:Remote|undefined,identity:string|undefined
     let bindingReason=''
     let sync:Preview['sync']
+    const d=request.draft
+    const supplement:LocalExamples={book:d.book}
+    if(examplesChanged(d,p)) Object.assign(supplement,{examples:d.examples,exampleSources:d.exampleSources,exampleExtras:d.exampleExtras})
+    if(source==='disk' && JSON.stringify(p.data.book)!==JSON.stringify(disk.data.book)){
+      if(JSON.stringify(d.book)!==JSON.stringify(p.data.book)&&JSON.stringify(d.book)!==JSON.stringify(disk.data.book))
+        throw Error('Переводы изменены и на диске, и в редакторе. Сохраните локальную копию перед сравнением.')
+      supplement.book=disk.data.book
+    }
     if(source==='history') {
-      other=await this.store.version(p.root,request.version!)
+      const snapshot=await this.store.snapshot(p.root,request.version!)
+      other=fields(snapshot)
+      if(snapshot.examples!==undefined){
+        supplement.examples=snapshot.examples
+        supplement.exampleExtras=snapshot.exampleExtras??snapshot.examples.map(()=>null)
+        supplement.exampleSources=undefined
+        supplement.book=snapshot.book??(d.book?{primary:'russian',extra:{},translations:{}}:undefined)
+      }
       common=local
     }
     if(source==='polygon') {
+      if((d.book?.primary??'russian')!=='russian') throw Error('Сравнение с Polygon доступно для основного русского условия.')
       const conn=this.connect(request.auth)
       remote=await conn.api.read()
       this.auth=conn.session
@@ -135,14 +155,15 @@ export class Workspace {
       other=remote.data
     }
     const merge=mergeFields(common,local,other)
-    this.preview={source,merge,disk,remote,identity,sync}
+    this.preview={source,merge,disk,remote,identity,sync,supplement,before:JSON.stringify(d)}
     if(remote && sync) return {kind:'comparison' as const,remote,sync,bindingReason,
       origins:origins(common,local,other),conflicts:merge.conflicts.map(key=>({key,local:local[key],other:other[key],fragments:merge.fragments[key]}))}
-    return {kind:'preview' as const,source,merge,diff:changes(local,other)}
+    const additional=extraChanges(d,{book:supplement.book,examples:supplement.examples??disk.data.examples})
+    return {kind:'preview' as const,source,merge,diff:changes(local,other),additional}
   }
   private current(request:Request,p:Project) {
     const plan=this.preview
-    if(!plan || plan.disk.root!==p.root || keys.some(k=>plan.merge.local[k]!==request.draft[k]))
+    if(!plan || plan.disk.root!==p.root || plan.before!==JSON.stringify(request.draft))
       throw Error('Сравнение устарело. Откройте его заново.')
     return plan
   }
@@ -196,8 +217,7 @@ export class Workspace {
       ensureDisk(disk,await openProject(disk.root))
       await this.record(disk)
       await this.record(disk,request.draft)
-      const {examples,exampleSources,exampleExtras}=request.draft
-      const next=await saveProject(disk,examplesChanged(request.draft,p)?{...result,examples,exampleSources,exampleExtras}:result)
+      const next=await saveProject(disk,{...result,...plan.supplement})
       if(identity && base) {
         try {await this.store.bind(p.root,identity,base.data,base.working)}
         catch {this.warning='Не удалось сохранить общую версию. При следующем сравнении проверьте все различия.'}
@@ -310,6 +330,17 @@ export class Workspace {
       this.draftId=await this.store.writeDraft(this.draftId,request.draft)
       return {kind:'drafted' as const}
     }
+    if(action==='export'){
+      if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')
+      const out=await dialog.showSaveDialog(this.win,{title:'ZIP исходников PolyDesk',defaultPath:basename(p.root)+'.zip',
+        filters:[{name:'ZIP',extensions:['zip']}]})
+      if(out.canceled||!out.filePath) return
+      if(!out.filePath.toLowerCase().endsWith('.zip')) throw Error('Укажите имя с расширением .zip.')
+      ensureDisk(p,await openProject(p.root))
+      const {exportArchive}=await import('./archive.js')
+      await exportArchive(p,out.filePath)
+      return {kind:'exported' as const}
+    }
     if(action==='zip') return this.importZip()
     if(action==='download') return this.download(request.auth)
     if(action==='open'||action==='task'||action==='sample'||action==='new') {
@@ -344,6 +375,27 @@ export class Workspace {
 }
 
 function ensureDisk(a:Project,b:Project) {
-  if([...a.original].some(([name,text])=>b.original.get(name)!==text))
+  if(a.original.size!==b.original.size||[...a.original].some(([name,text])=>b.original.get(name)!==text))
     throw Error('Папка изменилась. Выберите «Сравнить с диском» и повторите операцию.')
+}
+
+function extraChanges(left:LocalExamples,right:LocalExamples){
+  const show=(d:LocalExamples)=>{
+    const rows=new Map<string,string>()
+    const b=d.book
+    for(const [lang,t] of Object.entries(b?{[b.primary]:b.extra,...b.translations}:{}))
+      for(const [key,value] of Object.entries(t)) rows.set(lang+' · '+key,String(value))
+    d.examples?.forEach((pair,i)=>{
+      rows.set('Пример '+(i+1)+' · Ввод',pair.input)
+      rows.set('Пример '+(i+1)+' · Вывод',pair.output)
+    })
+    return rows
+  }
+  const a=show(left),b=show(right)
+  const stub={title:'',timeLimitMs:1,memoryLimitMb:1,input:'',output:'',notes:''}
+  return [...new Set([...a.keys(),...b.keys()])].filter(k=>a.get(k)!==b.get(k)).map(label=>{
+    const format=(m:Map<string,string>)=>m.has(label)?m.get(label)||'⟨пусто⟩':'⟨нет раздела⟩'
+    const lines=changes({...stub,legend:format(a)},{...stub,legend:format(b)})[0]?.lines??[]
+    return {label,lines}
+  })
 }

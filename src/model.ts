@@ -11,6 +11,7 @@ export type Fields = Draft & {
 }
 export type PrintSections = {scoring:string; interaction:string; inputFile:string; outputFile:string}
 export type Problem = Fields & {
+  tutorialPreview?:boolean
   book?:import('./book').Book
   printSections?: PrintSections
   examples: { input: string; output: string }[]

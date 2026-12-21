@@ -6,7 +6,7 @@
 
 Формат 1 остаётся доступен. [book.ts](../src/book.ts) описывает языки и дополнительные разделы формата 2. [archive.ts](../src/archive.ts) читает их из ZIP и экспортирует архив исходников. Цикл проверяет [languages.test.cjs](../tests/languages.test.cjs). В `pdf.ts` пока запрещён произвольный `\includegraphics`. Для картинок потребуется разрешать только ресурсы задачи и учитывать их содержимое в кеше.
 
-[Сравнение с Polygon](polygon-coverage.md) описывает точки импорта и экспорта. [Меню вставки](insert-menu.md) и [образец таблицы](examples/scoring.tex) относятся к проекту следующей версии. Они не меняют текущий формат папки.
+[Сравнение с Polygon](polygon-coverage.md) описывает точки импорта и экспорта. [Меню вставки](insert-menu.md) и [образец таблицы](examples/scoring.tex) описывают также будущую вставку изображений и таблиц по группам.
 
 ## Где искать реализацию
 
@@ -15,7 +15,7 @@
 | Запуск | [package.json](../package.json) задаёт команды. [tsconfig.json](../tsconfig.json) компилирует TypeScript из `src` в `dist`. [PolyDesk](../PolyDesk) запускает готовую сборку на Linux. |
 | Основное окно | [main.ts](../src/main.ts) создаёт окно, проверяет отправителя IPC и состояние закрытия. [preload.ts](../src/preload.ts) предоставляет разрешённые действия через `window.desk`. |
 | Оформление | [polydesk.png](../src/polydesk.png) — один локальный знак для боковой панели, окон Electron и Dock на macOS. В Linux идентификатор из [package.json](../package.json) соответствует пользовательскому ярлыку `polydesk.desktop`. [palette.css](../src/palette.css) задаёт общие цвета для редактора и панели предпросмотра. Содержимое PDF от них не зависит. Загрузку знака и цвета проверяют [window.cjs](../tests/window.cjs) и [preview.cjs](../tests/preview.cjs). |
-| Редактор | [index.html](../src/index.html), [style.css](../src/style.css), [editor.ts](../src/editor.ts) отвечают за поля, панели, команды и таймер сохранения. [examples.ts](../src/examples.ts) управляет парами, [comparison.ts](../src/comparison.ts) показывает различия, конфликты и результат выбора. |
+| Редактор | [index.html](../src/index.html), [style.css](../src/style.css), [editor.ts](../src/editor.ts) отвечают за поля, панели, команды и таймер сохранения. [languages.ts](../src/languages.ts) переключает переводы и вставляет разделы и таблицы. [languages.cjs](../tests/languages.cjs) проверяет запись, историю и ZIP. [examples.ts](../src/examples.ts) управляет парами, [comparison.ts](../src/comparison.ts) показывает различия, конфликты и результат выбора. |
 | Операции | [workspace.ts](../src/workspace.ts) связывает открытый проект, черновик, диалоги, сравнение и запись. Вход для действий редактора — `Workspace.handle`, для PDF — `Workspace.statement`. |
 | Модель и папка | [model.ts](../src/model.ts) задаёт типы и проверки. [project.ts](../src/project.ts) читает папку, сохраняет исходные данные для сравнения, пишет изменённые файлы и восстанавливает их при сбое. [Описание формата](project-format.md). |
 | Версии | [versions.ts](../src/versions.ts) вычисляет diff и трёхстороннее слияние. Класс `Storage` хранит снимки, черновики, привязку и исходный PDF. [library.ts](../src/library.ts) хранит рабочую папку и недавние задачи. |
