@@ -3,6 +3,7 @@ import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {Workspace, type Request} from './workspace'
 import {showPreview} from './previewWindow'
+const icon = join(__dirname, '../src/polydesk.png')
 const index = join(__dirname, '../src/index.html')
 const url = pathToFileURL(index).href
 let win: BrowserWindow
@@ -30,7 +31,7 @@ ipcMain.handle('preview', async (e, problem:import('./model').Problem) => {
   rendering=true
   try {
     const pdf=await workspace.statement({...problem,title:problem.title.trim()?problem.title:'Новая задача'})
-    if(!win.isDestroyed()) await showPreview(win,pdf)
+    if(!win.isDestroyed()) await showPreview(win,pdf,icon)
   } catch(e) {return e instanceof Error?e.message:'Не удалось открыть PDF.'}
   finally {rendering=false}
 })
@@ -57,7 +58,7 @@ ipcMain.handle('project', async (e, action:string, request:Request) => {
 function createWindow() {
   win = new BrowserWindow({
     width:1160, height:780, minWidth:770, minHeight:530, title:'PolyDesk',
-    backgroundColor:'#fafbfe', show:false,
+    icon, backgroundColor:'#ffffff', show:false,
     webPreferences:{preload:join(__dirname,'preload.js'), sandbox:true, contextIsolation:true, nodeIntegration:false}
   })
   workspace=new Workspace(win,canDiscard)
@@ -71,6 +72,7 @@ function createWindow() {
   void win.loadFile(index)
 }
 app.whenReady().then(() => {
+  app.dock?.setIcon(icon)
   Menu.setApplicationMenu(process.platform === 'darwin'
     ? Menu.buildFromTemplate([{role:'appMenu'}, {role:'editMenu'}, {role:'windowMenu'}]) : null)
   createWindow()

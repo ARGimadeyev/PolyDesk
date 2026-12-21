@@ -1,0 +1,36 @@
+:root {
+  --surface: #fff;
+  --panel: #f4f7fb;
+  --subtle: #f8fafd;
+  --line: #d8e0ec;
+  --border: #c3cfdf;
+  --ink: #182337;
+  --secondary: #35465e;
+  --muted: #55657a;
+  --accent: #445f9d;
+  --accent-hover: #344f88;
+  --accent-pressed: #273f70;
+  --tint: #ddeeff;
+  --hover: #e6edf6;
+  --info: #eef6ff;
+  --danger: #bb2024;
+  --danger-tint: #ffefef;
+  --warning: #895408;
+  --warning-tint: #fff3dc;
+  --changed: #f6c733;
+  --success: #187440;
+  --success-tint: #e8f5e9;
+  color: var(--ink);
+  background: var(--surface);
+  scrollbar-color: #8394ab var(--panel);
+  accent-color: var(--accent);
+  caret-color: var(--accent);
+}
+@media (prefers-reduced-motion: reduce) { button { transition:none !important } }
+::selection { color:var(--ink); background:var(--tint) }
+::placeholder { color:var(--muted) }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+button.primary { background:var(--accent); color:var(--surface); font-weight:550 }
+button.primary:enabled:hover { background:var(--accent-hover) }
+button.primary:enabled:active { background:var(--accent-pressed) }
+button.primary:disabled { background:var(--hover); color:var(--muted); opacity:1; cursor:default }

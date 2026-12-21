@@ -21,6 +21,16 @@ async function run() {
   const ready = () => page.locator('#open:enabled').waitFor()
   try {
     await page.context().setOffline(true)
+    const brand=page.locator('.brand')
+    assert.equal(await brand.textContent(),'PolyDesk')
+    assert.ok(await brand.evaluate(el => {
+      const icon=el.querySelector('img')
+      return icon?.naturalWidth >= 64 && icon.naturalWidth===icon.naturalHeight && icon.src.startsWith('file:')
+    }), 'В редакторе нужен локальный квадратный значок PolyDesk')
+
+    const color=(id,property)=>field(id).evaluate((el,p)=>getComputedStyle(el)[p],property)
+    assert.equal(await color('statement','backgroundColor'),'rgb(221, 238, 255)')
+    assert.equal(await color('legend','color'),'rgb(68, 95, 157)')
     await field('title').fill('Новая задача')
     await pick(null)
     await button('open')

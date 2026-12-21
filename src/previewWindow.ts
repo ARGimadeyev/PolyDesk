@@ -6,9 +6,9 @@ import {pathToFileURL} from 'node:url'
 const file = join(__dirname, '../src/preview.html')
 const url = pathToFileURL(file).href
 
-export async function showPreview(parent:BrowserWindow, pdf:Buffer) {
+export async function showPreview(parent:BrowserWindow, pdf:Buffer, icon:string) {
   const view = new BrowserWindow({
-    parent, modal:true, show:false, width:870, height:830, minWidth:520, minHeight:380,
+    parent, icon, modal:true, show:false, width:870, height:830, minWidth:520, minHeight:380,
     webPreferences:{plugins:true,partition:'statement-pdf',preload:join(__dirname,'previewPreload.js'),sandbox:true,contextIsolation:true,nodeIntegration:false}
   })
   const page = view.webContents

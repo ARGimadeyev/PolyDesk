@@ -44,6 +44,7 @@ async function test() {
         return {canceled:!filePath,filePath}
       }
     },target)
+    assert.equal(await save.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(68, 95, 157)')
     await save.click()
     await view.getByRole('status').filter({hasText:/отмен/i}).waitFor()
     assert.deepEqual(await fs.readdir(root),[])
