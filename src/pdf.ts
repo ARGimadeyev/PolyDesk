@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {checkExamples,checkFields,fields,type Problem} from './model'
+import {imageName,readResources} from './resources'
 import {primaryText} from './book'
 import {hash} from './versions'
 
@@ -54,14 +55,29 @@ async function engine() {
   return {file:join(runtime,process.platform==='win32'?'pdftex.exe':'pdftex'),args:['-progname=pdflatex','-fmt=pdflatex'],env}
 }
 
-export async function renderPdf(p:Problem) {
+export async function renderPdf(p:Problem,root?:string) {
   checkFields(p)
   checkExamples(p.examples)
   const source=problemTex(p)
-  if(/\^\^|\\(?:input|include|includegraphics|import|subimport|usepackage|documentclass|openin|openout|closein|closeout|read|readline|write|write18|special|csname|catcode|directlua|endlinechar|scantokens|everyjob|loop|newread|newwrite|filecontents|verbatiminput|IfFileExists|InputIfFileExists|pdf[a-zA-Z]+)(?![a-zA-Z])/i.test(source))
+  const names=new Set<string>()
+  const safe=source.replace(/\\includegraphics(?:\[([a-zA-Z0-9=.,]+)\])?\{([a-zA-Z0-9_.-]+)\}/g,(all,opts:string|undefined,name:string)=>{
+    if(!imageName.test(name)||opts?.split(',').some(v=>!/^(?:keepaspectratio|(?:width|height)=\d+(?:\.\d+)?(?:mm|cm|pt))$/.test(v))) return all
+    names.add(name)
+    return ''
+  })
+  if(/\^\^|\\(?:input|include|includegraphics|import|subimport|usepackage|documentclass|openin|openout|closein|closeout|read|readline|write|write18|special|csname|catcode|directlua|endlinechar|scantokens|everyjob|loop|newread|newwrite|filecontents|verbatiminput|IfFileExists|InputIfFileExists|pdf[a-zA-Z]+)(?![a-zA-Z])/i.test(safe))
     throw Error('В условии есть неподдерживаемая команда TeX для доступа к файлам или выполнения кода.')
   const cwd=await fs.mkdtemp(join(tmpdir(),'polydesk-pdf-'))
   try {
+    if(names.size){
+      if(!root) throw Error('Сохраните задачу и добавьте изображения в statement/resources.')
+      const resources=await readResources(root,names)
+      for(const name of names){
+        const bytes=resources.get(name)
+        if(!bytes) throw Error('Изображение не найдено: '+name)
+        await fs.writeFile(join(cwd,name),bytes,{flag:'wx'})
+      }
+    }
     await fs.cp(join(template,'fonts'),cwd,{recursive:true})
     for(const name of ['olymp.sty','statement.tex']) await fs.copyFile(join(template,name),join(cwd,name))
     if(p.book?.primary==='english'){

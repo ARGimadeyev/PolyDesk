@@ -15,7 +15,7 @@ test('Русский шаблон Polygon, названия файлов и пр
   for(const s of ['{a.in}{a.out}{1.5 секунд}{64 мегабайта}','\\Interaction\nДиалог','\\Scoring\nТаблица','\\Example\n','\\exmpfile{example.01}{example.01.a}%']) assert.ok(source.includes(s),s)
 })
 test('опасные команды не передаются в TeX',async()=>{
-  for(const legend of ['\\input{other}','\\immediate\\write18{bad}','\\csname input\\endcsname','^^5cinput','\\openin1=foo'])
+  for(const legend of ['\\includegraphics{../a.png}','\\includegraphics[width=\\input{a}]{b.png}','\\input{other}','\\immediate\\write18{bad}','\\csname input\\endcsname','^^5cinput','\\openin1=foo'])
     await assert.rejects(renderPdf({...p,legend}),/команд/)
 })
 test('PDF пакета относится только к исходному содержимому',async t=>{

@@ -311,6 +311,7 @@ async function run(action:string,version?:string) {
     }
     if(reply.kind==='impact'){showImpact(reply);return}
     if(reply.kind==='preview'){preview(reply);return}
+    if(reply.kind!=='state') return
     if(panel.open) panel.close()
     replaced=!writable
     autoFailed=false
@@ -376,7 +377,7 @@ panel.onclose=()=>{
 message.querySelector('button')!.onclick=()=>{message.hidden=true}
 document.addEventListener('input',e=>{
   if(panel.open) return
-  if(e.target===byId('language')||byId('languageDialog').matches('[open]')||byId('tableDialog').matches('[open]')) return
+  if(e.target===byId('language')||document.querySelector('.compact[open]')) return
   if(e.target===titleField) languageText().title=titleField.value
   if(e.target===textArea) writeSection(active,textArea.value)
   edited()
@@ -390,10 +391,11 @@ function edited() {
 document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.code==='KeyS'){
     e.preventDefault()
-    if(!e.repeat&&!panel.open&&!byId('languageDialog').matches('[open]')&&!byId('tableDialog').matches('[open]')) void run(e.shiftKey?'copy':'save')
+    if(!e.repeat&&!panel.open&&!document.querySelector('.compact[open]')) void run(e.shiftKey?'copy':'save')
   }
 })
 byId('addExample').onclick=addExample
 setupLanguages()
+setupInserts()
 renderExamples()
 update()

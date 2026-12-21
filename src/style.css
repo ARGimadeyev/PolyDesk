@@ -132,10 +132,10 @@ aside button { padding-block:8px }
 }
 
 #language { margin-left:auto; min-width:85px; max-width:160px; color:var(--accent); background:var(--surface); font:inherit; border:1px solid var(--border); border-radius:7px; padding:5px }
-nav { overflow-x:auto; scrollbar-width:thin; flex:none; align-items:center }
-#insert { position:sticky; right:0; margin-left:auto; background:var(--surface); padding:10px; color:var(--accent); anchor-name:--insert }
-#insertMenu { position-anchor:--insert; inset:anchor(bottom) anchor(right) auto auto; margin:4px 0; border:1px solid var(--line); border-radius:12px; padding:6px; box-shadow:0 6px 26px #18233722; color:var(--ink); min-width:200px; max-height:50vh }
-#insertMenu button { width:100% }
+nav { flex:none; flex-wrap:wrap; align-items:center; row-gap:0; column-gap:clamp(12px,1.8vw,25px) }
+#insert { margin-left:auto; background:var(--surface); padding:10px; color:var(--accent); anchor-name:--insert }
+#insertMenu, #inlineMenu { margin:4px 0; border:1px solid var(--line); border-radius:12px; padding:6px; box-shadow:0 6px 26px #18233722; color:var(--ink); min-width:200px; max-height:50vh }
+#insertMenu button, #inlineMenu button { width:100% }
 .compact { width:min(360px,92vw); gap:16px; padding:22px }
 .compact label { justify-content:space-between }
 .compact div { display:flex; justify-content:flex-end; gap:8px }
@@ -149,4 +149,29 @@ nav { overflow-x:auto; scrollbar-width:thin; flex:none; align-items:center }
 .actions:has(#transfer:not([hidden])) { justify-content:flex-start; gap:5px }
 .actions #chooseFolder { order:-1; margin-right:auto }
 .actions #transfer { margin-left:auto }
-nav { overflow-y:hidden }
+
+nav button { margin:0; padding-block:8px }
+.optionalTab { display:inline-flex; align-items:center; gap:3px }
+.optionalTab:has(>button:first-child[hidden]) { display:none }
+nav .remove { border:none; font-size:17px; padding:0; justify-content:center; width:21px; height:21px; border-radius:50%; font-weight:400 }
+nav .remove:enabled:hover { background:var(--hover); color:var(--warning) }
+#insertMenu { position-anchor:--insert; inset:anchor(bottom) anchor(right) auto auto }
+#inlineMenu { position-anchor:--inline; inset:auto auto anchor(top) anchor(left); max-height:40vh }
+#inlineInsert { anchor-name:--inline; color:var(--accent); background:var(--surface); padding:4px; border:1px solid var(--border); border-radius:7px }
+#inlineInsert:enabled:hover { background:var(--tint) }
+footer { padding:7px 14px; gap:10px }
+#photo { width:100%; min-height:40px; height:18vh; object-fit:contain; border-radius:8px; background:var(--panel) }
+#imageTitle { overflow-wrap:anywhere }
+#imageDialog { overflow:auto }
+#imageDialog label:has(#keepRatio) { justify-content:flex-start }
+#keepRatio { width:16px; height:16px; appearance:auto; accent-color:var(--accent) }
+@media(max-height:650px) {
+  nav button { padding-block:4px }
+  #insert { padding:5px }
+  aside { gap:1px; padding-bottom:6px }
+  aside button { padding-block:4px }
+  aside hr { margin-block:5px }
+  .label { padding-bottom:4px }
+  #editor { min-height:150px }
+  .compact { gap:9px; padding:15px }
+}
