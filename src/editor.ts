@@ -152,13 +152,15 @@ function cloud(access:Extract<Reply,{kind:'access'}>) {
 }
 function library(data:Extract<Reply,{kind:'tasks'}>){
   showPanel('Задачи',['chooseFolder'])
-  add(details,'h3','Рабочая папка')
-  add(details,'p',data.folder??'При первом скачивании выберите папку для задач Polygon.')
+  add(details,'h3','Папка задач')
+  add(details,'p',data.folder??'Выберите общую папку. При сохранении и импорте каждая задача получит свою подпапку.')
   byId('chooseFolder').textContent=data.folder?'Изменить рабочую папку':'Выбрать рабочую папку'
   add(details,'small','Смена папки не переносит существующие файлы.')
-  add(details,'h3','Недавние задачи')
-  if(!data.tasks.length) add(details,'p','Сохраните, откройте или скачайте первую задачу.')
-  for(const task of data.tasks) {
+  if(data.warning) add(details,'p',data.warning)
+  if(data.folder) add(details,'h3','В этой папке · '+data.projects.length)
+  if(!data.tasks.length&&!data.projects.length) add(details,'p','Сохраните, откройте или скачайте первую задачу.')
+  for(const task of [...data.projects,...data.tasks]) {
+    if(task===data.tasks[0]) add(details,'h3',data.folder?'Из других папок':'Недавние задачи')
     const button=add(details,'button',task.title+(task.id?' · #'+task.id:''))
     button.className='task'
     add(button,'small',task.root)
