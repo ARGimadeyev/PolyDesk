@@ -21,6 +21,33 @@ export class Library {
   private async check(folder:string){
     if(!(await fs.lstat(folder)).isDirectory()) throw Error('Выбранная папка задач недоступна.')
   }
+  async ensureFolder(documents:string){
+    const {folder}=await this.list()
+    if(folder){await this.check(folder);return folder}
+    const parent=join(documents,'PolyDesk')
+    await fs.mkdir(parent,{recursive:true})
+    await this.check(parent)
+    for(let i=1;i<=1000;i++){
+      const path=join(parent,i===1?'Задачи':'Задачи-'+i)
+      try {await fs.mkdir(path)}
+      catch(e){
+        if((e as NodeJS.ErrnoException).code!=='EEXIST') throw e
+        if(!(await fs.lstat(path)).isDirectory()||await fs.lstat(join(path,'problem.json')).catch(()=>null)) continue
+      }
+      await this.choose(path)
+      return path
+    }
+    throw Error('Выберите другую папку в разделе «Задачи».')
+  }
+  async zipPath(documents:string,name:string){
+    const folder=await this.ensureFolder(documents)
+    const taken=new Set(await fs.readdir(folder))
+    for(let n=1;n<10000;n++){
+      const file=name+(n===1?'':'-'+n)+'.zip'
+      if(!taken.has(file)) return join(folder,file)
+    }
+    throw Error('Не удалось подобрать имя ZIP.')
+  }
   async reserve(title:string){
     const {folder}=await this.list()
     if(!folder) return

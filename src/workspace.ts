@@ -41,12 +41,8 @@ export class Workspace {
 
   constructor(private win:BrowserWindow,private canDiscard:()=>boolean) {}
 
-  private async pick(create:boolean) {
-    const result=await dialog.showOpenDialog(this.win,{
-      title:create?'Выберите пустую папку для задачи':'Открыть папку задачи',
-      buttonLabel:create?'Сохранить в папке':'Открыть',
-      properties:create?['openDirectory','createDirectory']:['openDirectory']
-    })
+  private async pick() {
+    const result=await dialog.showOpenDialog(this.win,{title:'Открыть папку задачи',properties:['openDirectory']})
     return result.canceled?undefined:result.filePaths[0]
   }
   private async record(p:Project,data:Fields & LocalExamples=p.data) {
@@ -82,13 +78,13 @@ export class Workspace {
     const data={...draft,printSections:p?.data.printSections}
     return (p && await this.store.pdf(p.root,previewKey(data)))??renderPdf(data)
   }
-  private async createLocal(data:Request['draft'],source?:Project,tests?:TestPlan) {
-    const reserved=await this.library.reserve(data.title)
-    const root=reserved??await this.pick(true)
-    if(!root) return
+  private async createLocal(data:Request['draft'] & Pick<import('./model').Problem,'printSections'>,source?:Project,tests?:TestPlan,folderName=data.title) {
+    await this.library.ensureFolder(app.getPath('documents'))
+    const root=await this.library.reserve(folderName)
+    if(!root) throw Error('Выберите папку задач.')
     try {return await createProject(root,data,source,tests)}
     catch(e){
-      if(reserved) await (await import('node:fs/promises')).rmdir(root).catch(()=>{})
+      await (await import('node:fs/promises')).rmdir(root).catch(()=>{})
       throw e
     }
   }
@@ -98,14 +94,14 @@ export class Workspace {
     if(selected.canceled || !this.canDiscard()) return
     const {readArchive}=await import('./archive.js')
     const {data,revision,pdf,tests}=await readArchive(selected.filePaths[0])
-    const {folder}=await this.library.list()
+    const folder=await this.library.ensureFolder(app.getPath('documents'))
     const choice=dialog.showMessageBoxSync(this.win,{type:'question',message:data.title,
       detail:'Ревизия '+(revision??'—')+' · Примеров: '+data.examples.length+
         '\nЯзыки: '+[data.book?.primary??'russian',...Object.keys(data.book?.translations??{})].join(', ')+
         '\nВходов: '+[...tests.files.keys()].filter(k=>!k.endsWith('.a')).length+' · Ответов: '+
         [...tests.files.keys()].filter(k=>k.endsWith('.a')).length+
-        '\nПеренесём тексты, лимиты, примеры и числовые пары tests/NN и NN.a. Решения, вложения и другие пути остаются в ZIP.'+(folder?'\nНовая задача в '+folder:''),
-      buttons:['Отмена',folder?'Импортировать':'Выбрать пустую папку'],cancelId:0,defaultId:1})
+        '\nПеренесём тексты, лимиты, примеры и числовые пары tests/NN и NN.a. Решения, вложения и другие пути остаются в ZIP.'+'\nНовая задача в '+folder,
+      buttons:['Отмена','Импортировать'],cancelId:0,defaultId:1})
     if(choice!==1) return
     const project=await this.createLocal(data,undefined,tests)
     if(!project) return
@@ -277,7 +273,8 @@ export class Workspace {
   }
   private async download(auth?:Credentials) {
     if(!auth || !/^[1-9]\d{0,14}$/.test(auth.id)) throw Error('Укажите ID задачи.')
-    const dest=await this.library.destination(auth.id)??(await this.chooseFolder()?await this.library.destination(auth.id):undefined)
+    await this.library.ensureFolder(app.getPath('documents'))
+    const dest=await this.library.destination(auth.id)
     if(!dest) return
     const {root,existing}=dest
     if(existing && this.project?.root===root)
@@ -291,14 +288,20 @@ export class Workspace {
     const {api,identity,session}=this.connect(auth)
     const remote=await api.read()
     this.auth=session
-    const next=await createProject(root,{...remote.data,printSections:remote.printSections})
-    try {await this.store.bind(root,identity,remote.data,remote.working)}
+    const next=await this.createLocal({...remote.data,printSections:remote.printSections,examples:[]},undefined,undefined,'polygon-'+auth.id)
+    try {await this.store.bind(next.root,identity,remote.data,remote.working)}
     catch {this.warning='Общая версия недоступна. При следующем сравнении проверьте все различия.'}
     return this.saved(next,session.id)
   }
   async handle(action:string,request:Request) {
     const p=this.project
     if(action==='cloud') return this.access()
+    if(action==='transfer'){
+      const access=await this.access()
+      if(!p||!access.id||!access.available||p.readonly||this.example) return access
+      const auth={id:access.id,key:'',secret:''}
+      return this.compare('polygon',{...request,auth},p)
+    }
     if(action==='remember') {
       const pair=request.auth
       if(!pair?.key||!pair.secret) throw Error('Введите ключ и секрет, чтобы их запомнить.')
@@ -316,7 +319,9 @@ export class Workspace {
     if(action==='package') return this.packageZip(request.auth)
     if(action==='tasks'||action==='chooseFolder') {
       if(action==='chooseFolder') await this.chooseFolder()
-      return {kind:'tasks' as const,...await this.library.catalog()}
+      if(!(await this.library.list()).folder) await this.library.ensureFolder(app.getPath('documents')).catch(()=>{})
+      const boundId=p&&!this.example&&!p.readonly?await this.store.problemId(p.root):undefined
+      return {kind:'tasks' as const,boundId,...await this.library.catalog()}
     }
     if(action==='drafts'||action==='stash'||action==='recover'||action==='taskDraft') {
       const scoped=p&&!this.example&&!p.readonly ? new Storage(join(app.getPath('userData'),'versions',hash(p.root))) : undefined
@@ -351,19 +356,16 @@ export class Workspace {
     }
     if(action==='export'){
       if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')
-      const out=await dialog.showSaveDialog(this.win,{title:'ZIP исходников PolyDesk',defaultPath:basename(p.root)+'.zip',
-        filters:[{name:'ZIP',extensions:['zip']}]})
-      if(out.canceled||!out.filePath) return
-      if(!out.filePath.toLowerCase().endsWith('.zip')) throw Error('Укажите имя с расширением .zip.')
+      const path=await this.library.zipPath(app.getPath('documents'),basename(p.root))
       ensureDisk(p,await openProject(p.root))
       const {exportArchive}=await import('./archive.js')
-      await exportArchive(p,out.filePath)
-      return {kind:'exported' as const}
+      await exportArchive(p,path)
+      return {kind:'exported' as const,path}
     }
     if(action==='zip') return this.importZip()
     if(action==='download') return this.download(request.auth)
     if(action==='open'||action==='task'||action==='sample'||action==='new') {
-      const root=action==='task'?(await this.library.resolve(request.version!)).root:action==='open'?await this.pick(false):undefined
+      const root=action==='task'?(await this.library.resolve(request.version!)).root:action==='open'?await this.pick():undefined
       if((!root&&action==='open')||!this.canDiscard()) return
       this.project=action==='new'?undefined:await openProject(root??join(__dirname,'../examples/sum'))
       if(root&&this.project) await this.track(this.project,await this.store.problemId(root).catch(()=>undefined))
