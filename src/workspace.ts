@@ -1,5 +1,6 @@
 import {join,basename} from 'node:path'
-import {previewKey,renderPdf} from './pdf'
+import {readImage,saveResources,type Resources} from './resources'
+import {problemTex,previewKey,renderPdf} from './pdf'
 import {testList,testView,type TestPlan} from './testFiles'
 import {Library} from './library'
 import {Vault} from './vault'
@@ -41,6 +42,7 @@ export class Workspace {
   private draftId?:string
   private auth?:Credentials
   private warning=''
+  private image?:Awaited<ReturnType<typeof readImage>>
 
   constructor(private win:BrowserWindow,private canDiscard:()=>boolean) {}
 
@@ -79,13 +81,17 @@ export class Workspace {
   async statement(draft:import('./model').Problem) {
     const p=this.project
     const data={...draft,printSections:p?.data.printSections}
-    return (p && await this.store.pdf(p.root,previewKey(data)))??renderPdf(data)
+    if(p&&!problemTex(data).includes('\\includegraphics')){
+      const pdf=await this.store.pdf(p.root,previewKey(data))
+      if(pdf) return pdf
+    }
+    return renderPdf(data,p?.root)
   }
-  private async createLocal(data:Request['draft'] & Pick<import('./model').Problem,'printSections'>,source?:Project,tests?:TestPlan,folderName=data.title) {
+  private async createLocal(data:Request['draft'] & Pick<import('./model').Problem,'printSections'>,source?:Project,tests?:TestPlan,folderName=data.title,resources?:Resources) {
     await this.library.ensureFolder(app.getPath('documents'))
     const root=await this.library.reserve(folderName)
     if(!root) throw Error('Выберите папку задач.')
-    try {return await createProject(root,data,source,tests)}
+    try {return await createProject(root,data,source,tests,resources)}
     catch(e){
       await (await import('node:fs/promises')).rmdir(root).catch(()=>{})
       throw e
@@ -96,17 +102,17 @@ export class Workspace {
       filters:[{name:'ZIP',extensions:['zip']}]})
     if(selected.canceled || !this.canDiscard()) return
     const {readArchive}=await import('./archive.js')
-    const {data,revision,pdf,tests}=await readArchive(selected.filePaths[0])
+    const {data,revision,pdf,tests,resources}=await readArchive(selected.filePaths[0])
     const folder=await this.library.ensureFolder(app.getPath('documents'))
     const choice=dialog.showMessageBoxSync(this.win,{type:'question',message:data.title,
       detail:'Ревизия '+(revision??'—')+' · Примеров: '+data.examples.length+
         '\nЯзыки: '+[data.book?.primary??'russian',...Object.keys(data.book?.translations??{})].join(', ')+
         '\nВходов: '+[...tests.files.keys()].filter(k=>!k.endsWith('.a')).length+' · Ответов: '+
         [...tests.files.keys()].filter(k=>k.endsWith('.a')).length+
-        '\nПеренесём тексты, лимиты, примеры и числовые пары tests/NN и NN.a. Решения, вложения и другие пути остаются в ZIP.'+'\nНовая задача в '+folder,
+        '\nПеренесём тексты, лимиты, примеры и числовые пары tests/NN и NN.a. Изображений PolyDesk: '+resources.size+'. Решения и другие пути остаются в ZIP.'+'\nНовая задача в '+folder,
       buttons:['Отмена','Импортировать'],cancelId:0,defaultId:1})
     if(choice!==1) return
-    const project=await this.createLocal(data,undefined,tests)
+    const project=await this.createLocal(data,undefined,tests,data.title,resources)
     if(!project) return
     const {root}=project
     if(pdf && (data.book?.primary??'russian')==='russian') try {await this.store.cachePdf(root,previewKey(project.data),pdf)}
@@ -208,6 +214,8 @@ export class Workspace {
     const impact=effects(plan.merge,request.choices??{},plan.disk.data,primary?request.selected??[]:undefined)
     const {result,server,disk,editor}=impact
     const target=impact.target??(push?fields(plan.remote.data):undefined)
+    if(push&&[...server.map(x=>target?.[x.key]),...chosen.map(x=>x.value)].some(v=>typeof v==='string'&&/\\includegraphics\b/.test(v)))
+      throw Error('В выбранном разделе есть изображение. Сначала перенесите ресурсы и текст через ZIP. Push с изображениями пока недоступен.')
     const blocked=pushBlock(plan.remote,target)
     if(push && blocked) throw Error(blocked)
     plan.reviewed={result,target,book,targetBook}
@@ -321,6 +329,22 @@ export class Workspace {
   }
   async handle(action:string,request:Request) {
     const p=this.project
+    if(action==='image'){
+      this.image=undefined
+      const picked=await dialog.showOpenDialog(this.win,{title:'Вставить изображение',properties:['openFile'],
+        filters:[{name:'PNG и JPEG',extensions:['png','jpg','jpeg']}]})
+      if(picked.canceled) return
+      const file=picked.filePaths[0]
+      const image=this.image=await readImage(file)
+      return {kind:'image' as const,label:basename(file),preview:'data:image/'+(image.ext==='png'?'png':'jpeg')+';base64,'+image.bytes.toString('base64')}
+    }
+    if(action==='attach'){
+      if(!p||p.readonly||this.example||!this.image) throw Error('Сначала сохраните задачу и выберите изображение.')
+      const {name,bytes}=this.image
+      await saveResources(p.root,new Map([[name,bytes]]))
+      this.image=undefined
+      return {kind:'attached' as const,name}
+    }
     if(action==='cloud') return this.access()
     if(action==='transfer'){
       const access=await this.access()

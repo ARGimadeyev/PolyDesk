@@ -1,5 +1,6 @@
 import fs = require('node:fs/promises')
 import {join,dirname} from 'node:path'
+import {readResources,saveResources,type Resources} from './resources'
 import {installTests,type TestPlan} from './testFiles'
 import {randomUUID} from 'node:crypto'
 import {checkExamples, type LocalExamples, checkFields, checkDraft, parseMeta, type Draft, type Problem} from './model'
@@ -109,7 +110,7 @@ function filesFor(data:Problem,source?:Project) {
   return files
 }
 
-export async function createProject(root:string,draft:LocalDraft,source?:Project,tests?:TestPlan){
+export async function createProject(root:string,draft:LocalDraft,source?:Project,tests?:TestPlan,resources?:Resources){
   if(source?.readonly) throw Error('Новая версия формата доступна только для чтения.')
   checkDraft(draft)
   const data:Problem={input:'',output:'',notes:'',examples:[],...source?.data,...draft}
@@ -133,6 +134,12 @@ export async function createProject(root:string,draft:LocalDraft,source?:Project
       const file=await fs.open(join(root,name),'wx')
       created.unshift(name)
       try {await file.writeFile(value)} finally {await file.close()}
+    }
+    const images=resources??(source?await readResources(source.root):undefined)
+    if(images?.size){
+      created.unshift('statement/resources')
+      await saveResources(root,images)
+      for(const name of images.keys()) created.unshift('statement/resources/'+name)
     }
     await installTests(root,tests,source?.root)
   } catch(e) {

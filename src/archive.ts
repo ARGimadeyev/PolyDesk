@@ -1,4 +1,5 @@
 import {openPromise} from 'yauzl'
+import {checkImage,imageName,readResources,type Resources} from './resources'
 import {join} from 'node:path'
 import {testFile,testExport,type TestPlan} from './testFiles'
 import {DOMParser,XMLSerializer} from '@xmldom/xmldom'
@@ -16,6 +17,8 @@ const pick=/^(?:problem\.xml|statements\/[a-z][a-z0-9_-]*\/problem-properties\.j
 export async function readArchive(path:string) {
   const zip=await openPromise(path,{strictFileNames:true,autoClose:false})
   const files=new Map<string,string>()
+  const resources:Resources=new Map()
+  let imageBytes=0
   let pdf:Buffer|undefined
   const tests:TestPlan={path,files:new Map()}
   let testBytes=0
@@ -33,6 +36,19 @@ export async function readArchive(path:string) {
         continue
       }
       const original=name==='statements/.pdf/russian/problem.pdf'
+      const image=name.startsWith('statement/resources/')?name.slice('statement/resources/'.length):''
+      if(image&&imageName.test(image)){
+        imageBytes+=entry.uncompressedSize
+        if(imageBytes>64*1024**2||resources.size>=250||resources.has(image)||entry.uncompressedSize>16*1024**2)
+          throw Error('Проверьте размер и имена изображений.')
+        const chunks:Buffer[]=[]
+        for await(const chunk of await zip.openReadStreamPromise(entry)) chunks.push(chunk)
+        const bytes=Buffer.concat(chunks)
+        if(crc32(bytes)!==entry.crc32) throw Error('Повреждено изображение '+image)
+        checkImage(bytes)
+        resources.set(image,bytes)
+        continue
+      }
       if(original ? pdf || entry.uncompressedSize>16*1024**2 : !pick.test(name)) continue
       total+=entry.uncompressedSize
       if(files.has(name) || files.size>=1000 || total>32*1024**2 || entry.uncompressedSize>16*1024**2)
@@ -106,7 +122,7 @@ export async function readArchive(path:string) {
   if(!Object.values(printSections).every(v=>typeof v==='string')) throw Error('Некорректные разделы PDF в архиве.')
   data.printSections=printSections
   checkFields(data)
-  return {data,pdf,tests,revision:Number(root.getAttribute('revision'))||null}
+  return {data,pdf,tests,resources,revision:Number(root.getAttribute('revision'))||null}
 }
 
 export async function exportArchive(project:Project,destination:string){
@@ -118,6 +134,7 @@ export async function exportArchive(project:Project,destination:string){
   const zip=new ZipFile()
   const add=(name:string,text:string)=>zip.addBuffer(Buffer.from(text),name)
   const memory=p.memoryLimitMb*1048576
+  for(const [name,bytes] of await readResources(project.root)) zip.addBuffer(bytes,'statement/resources/'+name)
   const tests=await testExport(project.root,p.timeLimitMs,memory)
   add('problem.xml','<problem polydesk-primary="'+primary+'">'+tests.judging+'</problem>')
   for(const [lang,t] of Object.entries({[primary]:primaryText(p),...p.book?.translations})){

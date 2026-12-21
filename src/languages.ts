@@ -27,9 +27,11 @@ function refreshTabs(){
   for(const key of ['notes',...extras] as const){
     const show=key==='notes'?!!languageText().notes||visibleNotes.has(lang):extrasOfLanguage()[key]!==undefined
     byId(key).hidden=!show
+    byId('remove-'+key).hidden=readOnly||!show
     byId('add-'+key).hidden=show
   }
-  byId('insert').hidden=readOnly
+  byId('insert').hidden=readOnly||['notes',...extras].every(key=>!byId(key).hidden)
+  byId('inlineInsert').hidden=readOnly
 }
 function switchLanguage(next:string,section:Section='legend'){
   const select=byId('language') as HTMLSelectElement
@@ -102,7 +104,7 @@ function setupLanguages(){
     }
   }
   byId('table').onclick=()=>{
-    menu.hidePopover()
+    byId('inlineMenu').hidePopover()
     ;(byId('tableDialog') as HTMLDialogElement).showModal()
   }
   byId('cancelTable').onclick=()=>(byId('tableDialog') as HTMLDialogElement).close()
@@ -112,10 +114,7 @@ function setupLanguages(){
     const row=Array(m).fill(' ').join('&')+'\\\\ \\hline'
     const code=['\\begin{center}','\\begin{tabular}{|'+'c|'.repeat(m)+'}','\\hline',
       ...Array(n).fill(row),'\\end{tabular}','\\end{center}'].join('\n')
-    textArea.setRangeText(code,textArea.selectionStart,textArea.selectionEnd,'end')
-    writeSection(active,textArea.value)
     ;(byId('tableDialog') as HTMLDialogElement).close()
-    textArea.focus()
-    edited()
+    insertCode(code)
   }
 }
