@@ -3,9 +3,12 @@ import {DOMParser} from '@xmldom/xmldom'
 import {crc32} from 'node:zlib'
 import {checkFields, type Problem} from './model'
 
-const section='statement-sections/russian/'
-const props='statements/russian/problem-properties.json'
-const pick=/^(?:problem\.xml|statements\/russian\/problem-properties\.json|statement-sections\/russian\/(?:(?:name|legend|input|output|notes|scoring|interaction)\.tex|example\.\d+(?:\.a)?))$/
+import fs = require('node:fs/promises')
+import {randomUUID} from 'node:crypto'
+import {pipeline} from 'node:stream/promises'
+import {primaryText,optional,validateBook,type Translation} from './book'
+import type {Project} from './project'
+const pick=/^(?:problem\.xml|statements\/[a-z][a-z0-9_-]*\/problem-properties\.json|statement-sections\/[a-z][a-z0-9_-]*\/(?:(?:name|legend|input|output|notes|scoring|interaction|tutorial)\.tex|example\.\d+(?:\.a)?))$/
 
 // Only read allowlisted sections and the original PDF. No path supplied by the ZIP is used on disk.
 export async function readArchive(path:string) {
@@ -46,9 +49,24 @@ export async function readArchive(path:string) {
   if(root?.tagName!=='problem') throw Error('Не удалось распознать пакет Polygon.')
   const sets=Array.from(root.getElementsByTagName('judging')[0]?.getElementsByTagName('testset')??[])
   const suite=sets.find(x=>x.getAttribute('name')==='tests')??sets[0]
-  const prop=JSON.parse(files.get(props) || '{}')
-  const read=(key:string)=>files.get(section+key+'.tex')??prop[key]
-  if(typeof read('legend')!=='string') throw Error('В пакете не найден русский исходный текст условия.')
+  const languages=[...new Set([...files.keys()].filter(k=>k.includes('/')).map(k=>k.split('/')[1]))]
+  const primary=root.getAttribute('polydesk-primary')||(languages.includes('russian')?'russian':languages[0])
+  if(!languages.includes(primary)) throw Error('В пакете не найден исходный текст условия.')
+  const properties=(lang:string)=>JSON.parse(files.get('statements/'+lang+'/problem-properties.json')||'{}')
+  const prop=properties(primary)
+  function translation(lang:string):Translation{
+    const meta=properties(lang)
+    const file=(k:string)=>files.get('statement-sections/'+lang+'/'+k+'.tex')
+    const read=(k:string)=>file(k)??meta[k]
+    if(typeof read('legend')!=='string') throw Error('В пакете нет текста условия для '+lang+'.')
+    const text:Translation={title:(read('name')??root!.getAttribute('short-name')??'').trim(),
+      legend:read('legend'),input:read('input')??'',output:read('output')??'',notes:read('notes')??''}
+    for(const k of optional) if(file(k)!==undefined||meta[k]) text[k]=read(k)
+    return text
+  }
+  const {title,legend,input,output,notes,...extra}=translation(primary)
+  const translations=Object.fromEntries(languages.filter(l=>l!==primary).map(l=>[l,translation(l)]))
+  const section='statement-sections/'+primary+'/'
   const samples=[...files.keys()].filter(k=>k.startsWith(section+'example.')&&!k.endsWith('.a'))
   const examples=samples.sort((a,b)=>a.localeCompare(b,'en',{numeric:true})).map(k=>{
     if(!files.has(k+'.a')) throw Error('Отсутствует ответ к примеру '+k)
@@ -59,15 +77,54 @@ export async function readArchive(path:string) {
     examples.push({input:pair.input,output:pair.output})
   }
   const data:Problem={
-    title:(read('name')??root.getAttribute('short-name')??'').trim(),
+    title,
     timeLimitMs:Number(suite?.getElementsByTagName('time-limit')[0]?.textContent??prop.timeLimit),
     memoryLimitMb:Number(suite?.getElementsByTagName('memory-limit')[0]?.textContent??prop.memoryLimit)/1048576,
-    legend:read('legend'),input:read('input')??'',output:read('output')??'',notes:read('notes')??'',examples
+    legend,input,output,notes,examples
+  }
+  if(primary!=='russian'||languages.length>1||Object.keys(extra).length) {
+    data.book={primary,extra,translations}
+    validateBook(data.book)
   }
   const printSections={inputFile:prop.inputFile||'stdin',outputFile:prop.outputFile||'stdout',
-    scoring:read('scoring')??'',interaction:read('interaction')??''}
+    scoring:extra.scoring??'',interaction:extra.interaction??''}
   if(!Object.values(printSections).every(v=>typeof v==='string')) throw Error('Некорректные разделы PDF в архиве.')
   data.printSections=printSections
   checkFields(data)
   return {data,pdf,revision:Number(root.getAttribute('revision'))||null}
+}
+
+export async function exportArchive(project:Project,destination:string){
+  const p=project.data
+  checkFields(p)
+  if(p.book) validateBook(p.book)
+  const primary=p.book?.primary??'russian'
+  const {ZipFile}=require('yazl')
+  const zip=new ZipFile()
+  const add=(name:string,text:string)=>zip.addBuffer(Buffer.from(text),name)
+  const memory=p.memoryLimitMb*1048576
+  add('problem.xml','<problem polydesk-primary="'+primary+'"><judging><testset name="tests"><time-limit>'+
+    p.timeLimitMs+'</time-limit><memory-limit>'+memory+'</memory-limit></testset></judging></problem>')
+  for(const [lang,t] of Object.entries({[primary]:primaryText(p),...p.book?.translations})){
+    const section='statement-sections/'+lang+'/'
+    const {title:name,...parts}=t
+    for(const [key,value] of Object.entries({name,...parts})) add(section+key+'.tex',value)
+    p.examples.forEach((pair,i)=>{
+      const prefix=section+'example.'+String(i+1).padStart(2,'0')
+      add(prefix,pair.input)
+      add(prefix+'.a',pair.output)
+    })
+    add('statements/'+lang+'/problem-properties.json',JSON.stringify({name,...parts,
+      inputFile:p.printSections?.inputFile??'stdin',outputFile:p.printSections?.outputFile??'stdout',
+      timeLimit:p.timeLimitMs,memoryLimit:memory,sampleTests:p.examples},null,2))
+  }
+  const temp=destination+'.'+randomUUID()+'.tmp'
+  const file=await fs.open(temp,'wx',0o600)
+  try {
+    zip.on('error',(e:Error)=>zip.outputStream.destroy(e))
+    zip.end()
+    await pipeline(zip.outputStream,file.createWriteStream())
+    await readArchive(temp)
+    await fs.copyFile(temp,destination,fs.constants.COPYFILE_EXCL)
+  } finally {await file.close();await fs.unlink(temp).catch(()=>{})}
 }

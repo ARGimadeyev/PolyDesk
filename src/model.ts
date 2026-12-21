@@ -11,11 +11,12 @@ export type Fields = Draft & {
 }
 export type PrintSections = {scoring:string; interaction:string; inputFile:string; outputFile:string}
 export type Problem = Fields & {
+  book?:import('./book').Book
   printSections?: PrintSections
   examples: { input: string; output: string }[]
 }
 // Row positions refer to the current project only, never to Polygon.
-export type LocalExamples = {examples?: Problem['examples']; exampleSources?: (number|null)[]; exampleExtras?: (string|null)[]}
+export type LocalExamples = {book?:import('./book').Book; examples?: Problem['examples']; exampleSources?: (number|null)[]; exampleExtras?: (string|null)[]}
 export function checkExamples(value:unknown): asserts value is Problem['examples'] {
   if (!Array.isArray(value) || !value.every(pair =>
     typeof pair?.input === 'string' && typeof pair?.output === 'string'))
@@ -33,12 +34,12 @@ export function parseMeta(text: string) {
   try { obj = JSON.parse(text) } catch { throw Error('Ошибка JSON в problem.json.') }
   if (!Number.isSafeInteger(obj?.formatVersion) || obj.formatVersion < 1)
     throw Error('Неизвестная версия проекта. Проверьте поле formatVersion.')
-  if (obj.language !== 'ru') throw Error('В этой версии поддерживаются условия на русском языке.')
+  if (obj.language !== 'ru' && !(obj.formatVersion>=2 && obj.layout?.primary===obj.language)) throw Error('В этой версии поддерживаются условия на русском языке.')
   if (obj.printSections!==undefined && ['scoring','interaction','inputFile','outputFile'].some(k=>typeof obj.printSections?.[k]!=='string'))
     throw Error('Проверьте разделы PDF в problem.json.')
   checkExamples(obj.examples)
   checkDraft({...obj, legend:''})
-  return obj as Omit<Draft,'legend'> & Pick<Problem,'printSections'> & { formatVersion:number; examples: Problem['examples'] }
+  return obj as Omit<Draft,'legend'> & Pick<Problem,'printSections'> & { layout?:import('./book').Layout; formatVersion:number; examples: Problem['examples'] }
 }
 
 
