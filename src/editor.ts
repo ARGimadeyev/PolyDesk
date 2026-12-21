@@ -7,6 +7,7 @@ type PreviewData=Extract<Reply,{kind:'preview'}>
 interface Window {
   desk:{
     run(action:string,request:RequestData):Promise<Reply|{kind:'error';error:string}|undefined>
+    preview(data:EditorProblem):Promise<string|undefined>
     dirty(value:string):void
   }
 }
@@ -313,6 +314,14 @@ async function run(action:string,version?:string) {
 for(const id of ['tasks','chooseFolder','stash','package','remember','drafts','new','open','sample','save','copy','zip','cloud','disk','history','forget','polygon','download','reviewPull','reviewPush','accept','push'])
   byId(id).onclick=()=>run(id)
 for(const id of sections) byId(id).onclick=()=>selectTab(id)
+byId('preview').onclick=async()=>{
+  const button=field('preview')
+  button.disabled=true
+  notice('Подготовка PDF…')
+  try {notice(await window.desk.preview(draft())??'')}
+  catch {notice('Не удалось открыть PDF.')}
+  finally {button.disabled=false}
+}
 byId('examples').onclick=()=>showExamples(true)
 byId('statement').onclick=()=>showExamples(false)
 byId('dismiss').onclick=()=>panel.close()

@@ -1,0 +1,50 @@
+const {test}=require('node:test')
+const assert=require('node:assert/strict')
+const fs=require('node:fs/promises')
+const os=require('node:os')
+const path=require('node:path')
+const {readArchive}=require('../dist/archive')
+const {createProject,saveProject}=require('../dist/project')
+const {renderPdf,problemTex,previewKey}=require('../dist/pdf')
+const {Storage}=require('../dist/versions')
+const p={title:'Пример',legend:'Текст $a^2$',input:'A',output:'B',notes:'',timeLimitMs:1000,memoryLimitMb:256,examples:[]}
+test('Русский шаблон Polygon, названия файлов и примеры',()=>{
+  assert.match(problemTex(p),/стандартный ввод\}\{стандартный вывод\}\{1 секунда\}\{256 мегабайт\}/)
+  const source=problemTex({...p,timeLimitMs:1500,memoryLimitMb:64,examples:[{input:'a',output:'b'}],
+    printSections:{scoring:'Таблица',interaction:'Диалог',inputFile:'a.in',outputFile:'a.out'}})
+  for(const s of ['{a.in}{a.out}{1.5 секунд}{64 мегабайта}','\\Interaction\nДиалог','\\Scoring\nТаблица','\\Example\n','\\exmpfile{example.01}{example.01.a}%']) assert.ok(source.includes(s),s)
+})
+test('опасные команды не передаются в TeX',async()=>{
+  for(const legend of ['\\input{other}','\\immediate\\write18{bad}','\\csname input\\endcsname','^^5cinput','\\openin1=foo'])
+    await assert.rejects(renderPdf({...p,legend}),/команд/)
+})
+test('PDF пакета относится только к исходному содержимому',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'pd-pdf-'))
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}))
+  const store=new Storage(dir)
+  const data={...p,examples:[{input:'1',output:'2'}]}
+  const pdf=Buffer.from('%PDF-1.5')
+  await store.cachePdf(dir,previewKey(data),pdf)
+  assert.deepEqual(await store.pdf(dir,previewKey({...data,exampleSources:[0]})),pdf)
+  for(const change of [{title:'B'},{legend:'C'},{timeLimitMs:2000},{examples:[]},{printSections:{scoring:'X'}}])
+    assert.equal(await store.pdf(dir,previewKey({...data,...change})),undefined)
+})
+test('Пересборка реального архива после сохранения в проект',{skip:!process.env.POLYDESK_ZIP},async t=>{
+  const {data,pdf}=await readArchive(process.env.POLYDESK_ZIP)
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'pd-render-'))
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}))
+  const project=await createProject(dir,data)
+  const saved=await saveProject(project,{...data,title:data.title+'!'})
+  assert.deepEqual(saved.data.printSections,data.printSections)
+  const rebuilt=await renderPdf(project.data)
+  assert.equal(rebuilt.subarray(0,5).toString(),'%PDF-')
+  if(process.env.POLYDESK_COMPARE) {
+    assert.ok(pdf,'Нет исходного PDF для сравнения')
+    const {execFileSync}=require('node:child_process')
+    for(const dpi of [90,180]){
+      const pixels=bytes=>execFileSync('pdftoppm',['-r',String(dpi),'-png','-'],{input:bytes,maxBuffer:64*1024**2})
+      const original=pixels(pdf)
+      assert.ok(original.length>0 && original.equals(pixels(rebuilt)),'Изображения страниц отличаются при '+dpi+' dpi')
+    }
+  }
+})

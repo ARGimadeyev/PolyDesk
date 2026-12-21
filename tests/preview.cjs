@@ -1,0 +1,70 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs/promises')
+const os = require('node:os')
+const path = require('node:path')
+const {launch} = require('./launch.cjs')
+
+async function test() {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'PolyDesk PDF '))
+  const target = path.join(root, 'Задача.pdf')
+  const {app,page,errors,close} = await launch()
+  try {
+    await page.context().setOffline(true)
+    const requests = []
+    page.context().on('request', r => { if (/^https?:/.test(r.url())) requests.push(r.url()) })
+    await page.locator('#sample').click()
+    await page.locator('#open:enabled').waitFor()
+    await page.locator('#title').fill('Новая сумма')
+    await page.locator('#time').fill('1234')
+    await page.locator('#memory').fill('512')
+    await page.locator('#text').fill('\\unknowncommand')
+    await page.locator('#preview').click()
+    await page.locator('#alert').filter({hasText:/Не удалось собрать PDF/}).waitFor({timeout:15000})
+    await page.locator('#text').fill('Условие $x^2$ и $$\\frac{a}{b}$$')
+    await page.locator('#notes').click()
+    await page.locator('#text').fill('Подсказка')
+    await page.locator('#examples').click()
+    await page.getByLabel('Вывод 1',{exact:true}).fill('Новый ответ')
+    const open = page.getByRole('button',{name:'Предпросмотр'})
+    assert.equal(await open.count(),1,'В редакторе нет кнопки предпросмотра')
+    const [view] = await Promise.all([app.waitForEvent('window',{timeout:15000}),open.click()])
+    view.on('pageerror', e => errors.push(e.message))
+    view.setDefaultTimeout(6000)
+    await view.locator('embed[type="application/pdf"]').waitFor()
+    if(process.env.PREVIEW_SCREEN) {
+      await view.waitForTimeout(1200)
+      await view.screenshot({path:process.env.PREVIEW_SCREEN})
+    }
+    assert.equal(await view.evaluate(()=>typeof window.desk),'undefined')
+    const save = view.getByRole('button',{name:'Сохранить PDF'})
+    await app.evaluate(({dialog}, target) => {
+      const paths = [null,target,target]
+      dialog.showSaveDialog = async () => {
+        const filePath = paths.shift()
+        return {canceled:!filePath,filePath}
+      }
+    },target)
+    await save.click()
+    await view.getByRole('status').filter({hasText:/отмен/i}).waitFor()
+    assert.deepEqual(await fs.readdir(root),[])
+    await save.click()
+    await view.getByRole('status').filter({hasText:/сохранён/i}).waitFor()
+    assert.equal((await fs.readFile(target)).subarray(0,5).toString(),'%PDF-')
+    if(process.env.POLYDESK_COMPARE) {
+      const content=require('node:child_process').execFileSync('pdftotext',['-layout',target,'-'],{encoding:'utf8'})
+      for(const token of ['Новая сумма','1.234','512','Условие','Подсказка','Новый ответ']) assert.ok(content.includes(token),token)
+    }
+    if(process.env.PREVIEW_PDF) await fs.copyFile(target,process.env.PREVIEW_PDF)
+    await fs.writeFile(target,'Исходный документ')
+    await save.click()
+    await view.getByRole('status').filter({hasText:/уже существует/}).waitFor()
+    assert.equal(await fs.readFile(target,'utf8'),'Исходный документ')
+    await view.close()
+    assert.equal(await page.locator('#title').inputValue(),'Новая сумма')
+    assert.ok(await page.locator('#save').isEnabled())
+    assert.deepEqual(requests,[])
+    assert.deepEqual(errors,[])
+    console.log('OK: offline preview, unsaved edits, math, literal samples, safe text, PDF export and cancel')
+  } finally { await close(); await fs.rm(root,{recursive:true,force:true}) }
+}
+test().catch(error=>{console.error(error);process.exitCode=1})

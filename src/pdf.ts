@@ -1,0 +1,82 @@
+import fs = require('node:fs/promises')
+import {join,delimiter} from 'node:path'
+import {tmpdir} from 'node:os'
+import {execFile} from 'node:child_process'
+import {promisify} from 'node:util'
+import {checkExamples,checkFields,fields,type Problem} from './model'
+import {hash} from './versions'
+
+const template=join(__dirname,'../src/polygon-template')
+const runtime=join(__dirname,'../.work/tex',process.platform+'-'+process.arch)
+const run=promisify(execFile)
+const sample=(i:number)=>'example.'+String(i+1).padStart(2,'0')
+
+export function previewKey(p:Problem) {
+  return hash(JSON.stringify([fields(p),p.examples.map(e=>[e.input,e.output]),p.printSections]))
+}
+
+// Russian, standalone branch of Polygon's files/problem.tex (see problem.tex.ftl).
+export function problemTex(p:Problem) {
+  const {inputFile='stdin',outputFile='stdout',interaction,scoring}=p.printSections??{}
+  const sec=p.timeLimitMs/1000,mb=p.memoryLimitMb
+  const time=sec===1?'секунда':Number.isInteger(sec)&&sec<5?'секунды':'секунд'
+  const memory=(mb%100<10||mb%100>=20)&&mb%10>=2&&mb%10<5?'мегабайта':'мегабайт'
+  const args=[p.title,inputFile==='stdin'?'стандартный ввод':inputFile,outputFile==='stdout'?'стандартный вывод':outputFile,
+    sec+' '+time,mb+' '+memory]
+  const parts=['\\begin{problem}{'+args.join('}{')+'}',p.legend]
+  const section=(name:string,text?:string)=>{if(text) parts.push('\\'+name+'\n'+text)}
+  section('InputFile',p.input)
+  section('OutputFile',p.output)
+  section('Interaction',interaction)
+  section('Scoring',scoring)
+  if(p.examples.length) {
+    parts.push(p.examples.length===1?'\\Example':'\\Examples')
+    const lines=p.examples.map((_,i)=>'\\exmpfile{'+sample(i)+'}{'+sample(i)+'.a}%')
+    parts.push(['\\begin{example}',...lines,'\\end{example}'].join('\n'))
+  }
+  section('Note',p.notes)
+  parts.push('\\end{problem}')
+  return parts.join('\n\n')+'\n'
+}
+
+async function engine() {
+  const env:NodeJS.ProcessEnv={openin_any:'p',openout_any:'p',shell_escape:'f',MKTEXPK:'0',MKTEXTFM:'0',MKTEXFMT:'0'}
+  for(const key of ['PATH','SystemRoot','WINDIR','HOME','USERPROFILE','TMPDIR','TMP','TEMP','LANG'])
+    if(process.env[key]) env[key]=process.env[key]
+  const config=await fs.readFile(join(runtime,'config.txt'),'utf8').catch(()=>undefined)
+  if(!config) return {file:'pdflatex',args:[],env}
+  env.TEXMFCNF=config
+  env.TEXFORMATS=runtime+delimiter
+  return {file:join(runtime,process.platform==='win32'?'pdftex.exe':'pdftex'),args:['-progname=pdflatex','-fmt=pdflatex'],env}
+}
+
+export async function renderPdf(p:Problem) {
+  checkFields(p)
+  checkExamples(p.examples)
+  const source=problemTex(p)
+  if(/\^\^|\\(?:input|include|includegraphics|import|subimport|usepackage|documentclass|openin|openout|closein|closeout|read|readline|write|write18|special|csname|catcode|directlua|endlinechar|scantokens|everyjob|loop|newread|newwrite|filecontents|verbatiminput|IfFileExists|InputIfFileExists|pdf[a-zA-Z]+)(?![a-zA-Z])/i.test(source))
+    throw Error('В условии есть неподдерживаемая команда TeX для доступа к файлам или выполнения кода.')
+  const cwd=await fs.mkdtemp(join(tmpdir(),'polydesk-pdf-'))
+  try {
+    await fs.cp(join(template,'fonts'),cwd,{recursive:true})
+    for(const name of ['olymp.sty','statement.tex']) await fs.copyFile(join(template,name),join(cwd,name))
+    await fs.writeFile(join(cwd,'problem.tex'),source)
+    for(const [i,pair] of p.examples.entries()){
+      await fs.writeFile(join(cwd,sample(i)),pair.input)
+      await fs.writeFile(join(cwd,sample(i)+'.a'),pair.output)
+    }
+    const {file,args,env}=await engine()
+    const flags=['-no-shell-escape','-halt-on-error','-interaction=nonstopmode','-file-line-error','statement.tex']
+    for(let i=0;i<2;i++) {
+      try {await run(file,[...args,...flags],{cwd,env,windowsHide:true,timeout:15000,maxBuffer:1024**2})}
+      catch(e) {
+        const err=e as NodeJS.ErrnoException & {stdout?:string;killed?:boolean}
+        if(err.code==='ENOENT') throw Error('Не найден pdfLaTeX. Установите TeX Live с поддержкой русского языка.')
+        if(err.killed) throw Error('Превышено время сборки PDF.')
+        const reason=err.stdout?.match(/(?:^|\n)(?:.*\.tex:\d+:|! ).*(?:\n.*){0,2}/)?.[0].trim()
+        throw Error('Не удалось собрать PDF. '+(reason||'Проверьте установку TeX Live и исходный текст.'))
+      }
+    }
+    return await fs.readFile(join(cwd,'statement.pdf'))
+  } finally {await fs.rm(cwd,{recursive:true,force:true,maxRetries:3})}
+}

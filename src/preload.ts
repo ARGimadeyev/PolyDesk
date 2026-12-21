@@ -8,5 +8,6 @@ contextBridge.exposeInMainWorld('desk', {
     if(!actions.includes(action)) throw Error('Неизвестная команда.')
     return ipcRenderer.invoke('project',action,request)
   },
+  preview:(problem:import('./model').Problem)=>ipcRenderer.invoke('preview',problem),
   dirty: (value: string) => ipcRenderer.send('dirty',value)
 })
