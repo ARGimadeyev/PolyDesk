@@ -1,5 +1,7 @@
 import {openPromise} from 'yauzl'
-import {DOMParser} from '@xmldom/xmldom'
+import {join} from 'node:path'
+import {testFile,testExport,type TestPlan} from './testFiles'
+import {DOMParser,XMLSerializer} from '@xmldom/xmldom'
 import {crc32} from 'node:zlib'
 import {checkFields, type Problem} from './model'
 
@@ -15,11 +17,21 @@ export async function readArchive(path:string) {
   const zip=await openPromise(path,{strictFileNames:true,autoClose:false})
   const files=new Map<string,string>()
   let pdf:Buffer|undefined
+  const tests:TestPlan={path,files:new Map()}
+  let testBytes=0
   let total=0
   try {
     if(zip.entryCount>200000) throw Error('Слишком много записей в ZIP.')
     for await(const entry of zip.eachEntry()) {
       const name=entry.fileName
+      if(name.startsWith('tests/')&&testFile.test(name.slice(6))){
+        const file=name.slice(6)
+        testBytes+=entry.uncompressedSize
+        if(tests.files.has(file)||testBytes>4*1024**3||entry.uncompressedSize>512*1024**2)
+          throw Error('Слишком большие или повторяющиеся тесты в ZIP.')
+        tests.files.set(file,{size:entry.uncompressedSize,crc:entry.crc32})
+        continue
+      }
       const original=name==='statements/.pdf/russian/problem.pdf'
       if(original ? pdf || entry.uncompressedSize>16*1024**2 : !pick.test(name)) continue
       total+=entry.uncompressedSize
@@ -47,6 +59,9 @@ export async function readArchive(path:string) {
   const doc=new DOMParser({onError:()=>{throw Error('Повреждён problem.xml.')}}).parseFromString(xml,'application/xml')
   const root=doc.documentElement
   if(root?.tagName!=='problem') throw Error('Не удалось распознать пакет Polygon.')
+  const judging=root.getElementsByTagName('judging')[0]
+  if(judging&&(tests.files.size||judging.getElementsByTagName('test').length))
+    tests.judging=new XMLSerializer().serializeToString(judging)
   const sets=Array.from(root.getElementsByTagName('judging')[0]?.getElementsByTagName('testset')??[])
   const suite=sets.find(x=>x.getAttribute('name')==='tests')??sets[0]
   const languages=[...new Set([...files.keys()].filter(k=>k.includes('/')).map(k=>k.split('/')[1]))]
@@ -91,7 +106,7 @@ export async function readArchive(path:string) {
   if(!Object.values(printSections).every(v=>typeof v==='string')) throw Error('Некорректные разделы PDF в архиве.')
   data.printSections=printSections
   checkFields(data)
-  return {data,pdf,revision:Number(root.getAttribute('revision'))||null}
+  return {data,pdf,tests,revision:Number(root.getAttribute('revision'))||null}
 }
 
 export async function exportArchive(project:Project,destination:string){
@@ -103,8 +118,8 @@ export async function exportArchive(project:Project,destination:string){
   const zip=new ZipFile()
   const add=(name:string,text:string)=>zip.addBuffer(Buffer.from(text),name)
   const memory=p.memoryLimitMb*1048576
-  add('problem.xml','<problem polydesk-primary="'+primary+'"><judging><testset name="tests"><time-limit>'+
-    p.timeLimitMs+'</time-limit><memory-limit>'+memory+'</memory-limit></testset></judging></problem>')
+  const tests=await testExport(project.root,p.timeLimitMs,memory)
+  add('problem.xml','<problem polydesk-primary="'+primary+'">'+tests.judging+'</problem>')
   for(const [lang,t] of Object.entries({[primary]:primaryText(p),...p.book?.translations})){
     const section='statement-sections/'+lang+'/'
     const {title:name,...parts}=t
@@ -122,6 +137,7 @@ export async function exportArchive(project:Project,destination:string){
   const file=await fs.open(temp,'wx',0o600)
   try {
     zip.on('error',(e:Error)=>zip.outputStream.destroy(e))
+    for(const name of tests.files) zip.addFile(join(project.root,'tests',name),'tests/'+name)
     zip.end()
     await pipeline(zip.outputStream,file.createWriteStream())
     await readArchive(temp)

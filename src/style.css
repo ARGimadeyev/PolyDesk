@@ -142,3 +142,6 @@ nav { overflow-x:auto; scrollbar-width:thin; flex:none; align-items:center }
 .compact div { display:flex; justify-content:flex-end; gap:8px }
 #languageName { width:155px }
 #langError:empty { display:none }
+
+.testText { white-space:pre-wrap; overflow-wrap:anywhere; max-height:23vh; overflow:auto; background:var(--panel); padding:12px; border-radius:8px; margin:4px 0 14px }
+#details>select { font:inherit; border:1px solid var(--border); padding:5px 12px; border-radius:6px; color:var(--accent); margin-top:10px }

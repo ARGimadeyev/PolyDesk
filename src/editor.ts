@@ -59,7 +59,7 @@ function update() {
     bundled?'Образец':folderName?'Сохранено':'Черновик'
   field('save').disabled=readOnly||pending||(!changed&&!bundled)
   field('copy').disabled=readOnly||pending||(!folderName&&!changed)
-  for(const id of ['history','disk','polygon']) field(id).disabled=pending||!linked()
+  for(const id of ['history','disk','polygon','tests']) field(id).disabled=pending||!linked()
   field('export').disabled=pending||!linked()||changed
   field('polygon').disabled=pending||!linked()||primary()!=='russian'
   byId('length').textContent='Символов: '+textArea.value.length.toLocaleString('ru')
@@ -259,6 +259,22 @@ async function run(action:string,version?:string) {
       notice('Задача уже открыта. Выберите «Polygon API» и сравните изменения.')
       return
     }
+    if(reply.kind==='tests'){
+      showPanel('Тесты · '+reply.ids.length,[])
+      if(!reply.pair){add(details,'p','В папке tests нет тестов. Создайте 01 для ввода и 01.a для ответа.');return}
+      const choose=add(details,'select','')
+      choose.setAttribute('aria-label','Номер теста')
+      for(const id of reply.ids) choose.add(new Option('Тест '+id,id))
+      choose.value=reply.id
+      choose.onchange=()=>run('tests',choose.value)
+      for(const [label,file] of [['Ввод',reply.pair.input],['Ответ',reply.pair.answer]] as const){
+        add(details,'h3',label+(file?.truncated?' · первые 64 КиБ':''))
+        add(details,'pre',file?file.text||'⟨пустой файл⟩':'Файл ответа отсутствует').className='testText'
+      }
+      add(details,'small','Правьте файлы tests/'+reply.id+' и '+reply.id+'.a в папке задачи. Чтобы перечитать их, откройте «Тесты» снова.')
+      choose.focus()
+      return
+    }
     if(reply.kind==='exported'){notice('ZIP исходников сохранён.');return}
     if(reply.kind==='archive'){
       add(details,'p','ZIP r'+reply.revision+' сохранён. Файлов тестов — '+reply.count+'.')
@@ -323,7 +339,7 @@ async function run(action:string,version?:string) {
   }
 }
 
-for(const id of ['tasks','chooseFolder','stash','package','remember','drafts','new','open','sample','save','copy','zip','export','cloud','disk','history','forget','polygon','download','reviewPull','reviewPush','accept','push'])
+for(const id of ['tasks','chooseFolder','stash','package','remember','drafts','new','open','sample','save','copy','zip','tests','export','cloud','disk','history','forget','polygon','download','reviewPull','reviewPush','accept','push'])
   byId(id).onclick=()=>run(id)
 for(const id of sections) byId(id).onclick=()=>selectTab(id)
 byId('preview').onclick=async()=>{

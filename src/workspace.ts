@@ -1,5 +1,6 @@
 import {join,basename} from 'node:path'
 import {previewKey,renderPdf} from './pdf'
+import {testList,testView,type TestPlan} from './testFiles'
 import {Library} from './library'
 import {Vault} from './vault'
 import {app,safeStorage,dialog,type BrowserWindow} from 'electron'
@@ -81,11 +82,11 @@ export class Workspace {
     const data={...draft,printSections:p?.data.printSections}
     return (p && await this.store.pdf(p.root,previewKey(data)))??renderPdf(data)
   }
-  private async createLocal(data:Request['draft'],source?:Project) {
+  private async createLocal(data:Request['draft'],source?:Project,tests?:TestPlan) {
     const reserved=await this.library.reserve(data.title)
     const root=reserved??await this.pick(true)
     if(!root) return
-    try {return await createProject(root,data,source)}
+    try {return await createProject(root,data,source,tests)}
     catch(e){
       if(reserved) await (await import('node:fs/promises')).rmdir(root).catch(()=>{})
       throw e
@@ -96,15 +97,17 @@ export class Workspace {
       filters:[{name:'ZIP',extensions:['zip']}]})
     if(selected.canceled || !this.canDiscard()) return
     const {readArchive}=await import('./archive.js')
-    const {data,revision,pdf}=await readArchive(selected.filePaths[0])
+    const {data,revision,pdf,tests}=await readArchive(selected.filePaths[0])
     const {folder}=await this.library.list()
     const choice=dialog.showMessageBoxSync(this.win,{type:'question',message:data.title,
       detail:'Ревизия '+(revision??'—')+' · Примеров: '+data.examples.length+
         '\nЯзыки: '+[data.book?.primary??'russian',...Object.keys(data.book?.translations??{})].join(', ')+
-        '\nПеренесём разделы, лимиты и примеры. Вложения, решения и тесты остаются в ZIP.'+(folder?'\nНовая задача в '+folder:''),
+        '\nВходов: '+[...tests.files.keys()].filter(k=>!k.endsWith('.a')).length+' · Ответов: '+
+        [...tests.files.keys()].filter(k=>k.endsWith('.a')).length+
+        '\nПеренесём тексты, лимиты, примеры и числовые пары tests/NN и NN.a. Решения, вложения и другие пути остаются в ZIP.'+(folder?'\nНовая задача в '+folder:''),
       buttons:['Отмена',folder?'Импортировать':'Выбрать пустую папку'],cancelId:0,defaultId:1})
     if(choice!==1) return
-    const project=await this.createLocal(data)
+    const project=await this.createLocal(data,undefined,tests)
     if(!project) return
     const {root}=project
     if(pdf && (data.book?.primary??'russian')==='russian') try {await this.store.cachePdf(root,previewKey(project.data),pdf)}
@@ -340,6 +343,11 @@ export class Workspace {
     if(action==='auto'&&!p) {
       this.draftId=await this.store.writeDraft(this.draftId,request.draft)
       return {kind:'drafted' as const}
+    }
+    if(action==='tests'&&p){
+      const ids=await testList(p.root)
+      const id=request.version??ids[0]
+      return {kind:'tests' as const,ids,id,pair:id?await testView(p.root,id):undefined}
     }
     if(action==='export'){
       if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')
