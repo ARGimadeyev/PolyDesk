@@ -12,7 +12,7 @@ exports.makeArchive=async function makeArchive(file, xml, extra={}) {
     'statement-sections/russian/output.tex':'Сумма',
     'statement-sections/russian/example.01':'1 2\n',
     'statement-sections/russian/example.01.a':'3\n',
-    'tests/01':'Закрытые тесты не извлекаются',
+    'tests/01':'1 2\n',
     ...extra
   }
   for(const [k,v] of Object.entries(items)) zip.addBuffer(Buffer.from(v),k)

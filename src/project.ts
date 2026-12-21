@@ -1,5 +1,6 @@
 import fs = require('node:fs/promises')
 import {join,dirname} from 'node:path'
+import {installTests,type TestPlan} from './testFiles'
 import {randomUUID} from 'node:crypto'
 import {checkExamples, type LocalExamples, checkFields, checkDraft, parseMeta, type Draft, type Problem} from './model'
 
@@ -108,7 +109,7 @@ function filesFor(data:Problem,source?:Project) {
   return files
 }
 
-export async function createProject(root:string,draft:LocalDraft,source?:Project){
+export async function createProject(root:string,draft:LocalDraft,source?:Project,tests?:TestPlan){
   if(source?.readonly) throw Error('Новая версия формата доступна только для чтения.')
   checkDraft(draft)
   const data:Problem={input:'',output:'',notes:'',examples:[],...source?.data,...draft}
@@ -133,6 +134,7 @@ export async function createProject(root:string,draft:LocalDraft,source?:Project
       created.unshift(name)
       try {await file.writeFile(value)} finally {await file.close()}
     }
+    await installTests(root,tests,source?.root)
   } catch(e) {
     for(const name of created) {
       const path=join(root,name)

@@ -9,7 +9,7 @@
   "scripts": {
     "build": "tsc",
     "start": "npm run build && electron .",
-    "test": "npm run build && node tests/languages.test.cjs && node tests/project.test.cjs && node tests/sync.test.cjs && node tests/next.test.cjs && node tests/pdf.test.cjs && node tests/save-dialog.cjs",
+    "test": "npm run build && node tests/test-files.test.cjs && node tests/languages.test.cjs && node tests/project.test.cjs && node tests/sync.test.cjs && node tests/next.test.cjs && node tests/pdf.test.cjs && node tests/save-dialog.cjs",
     "test:ui": "npm run build && node tests/window.cjs && node tests/workflow.cjs && node tests/preview.cjs && node tests/library.cjs && node tests/languages.cjs",
     "bench": "npm run build && node tests/bench.cjs"
   },
