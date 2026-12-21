@@ -1,0 +1,10 @@
+{
+  "formatVersion": 1,
+  "title": "Сумма чисел",
+  "timeLimitMs": 1000,
+  "memoryLimitMb": 256,
+  "language": "ru",
+  "examples": [
+    { "input": "2 3\n", "output": "5\n" }
+  ]
+}

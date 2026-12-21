@@ -1,0 +1,32 @@
+{
+  "name": "polydesk",
+  "productName": "PolyDesk",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Офлайн-редактор олимпиадных задач",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "npm run build && electron .",
+    "test": "npm run build && node tests/project.test.cjs && node tests/sync.test.cjs",
+    "test:ui": "npm run build && node tests/window.cjs && node tests/workflow.cjs",
+    "bench": "npm run build && node tests/bench.cjs"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "@types/yauzl": "3.4.0",
+    "electron": "45.8.2",
+    "playwright-core": "1.66.1",
+    "typescript": "5.9.3",
+    "yazl": "3.3.1"
+  },
+  "dependencies": {
+    "@xmldom/xmldom": "0.9.12",
+    "diff": "9.0.0",
+    "node-diff3": "4.0.0",
+    "yauzl": "3.4.0"
+  }
+}

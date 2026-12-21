@@ -1,0 +1,143 @@
+import {createHash,randomBytes} from 'node:crypto'
+import {checkFields,fields,keys,type Fields} from './model'
+
+type Params=Record<string,string>
+export type Credentials={id:string; key:string; secret:string; pin?:string}
+export type Remote={
+  id:number; name:string; owner:string; revision:number; working:number; modified:boolean
+  access:string; data:Fields
+}
+
+export function signed(method:string, values:Params, key:string, secret:string,
+  time=Math.floor(Date.now()/1000), prefix=randomBytes(3).toString('hex')) {
+  const params:Params={...values,apiKey:key,time:String(time)}
+  const query=Object.keys(params).sort().map(k=>k+'='+params[k]).join('&')
+  const digest=createHash('sha512').update(prefix+'/'+method+'?'+query+'#'+secret).digest('hex')
+  return new URLSearchParams({...params,apiSig:prefix+digest})
+}
+
+export class Polygon {
+  private last=0
+  constructor(private auth:Credentials) {
+    if(!/^[1-9]\d{0,14}$/.test(auth.id) || !auth.key || !auth.secret)
+      throw Error('Введите ID задачи, ключ и секрет API Polygon.')
+  }
+  async call(method:string,values:Params) {
+    const {key,secret,pin}=this.auth
+    const params=pin && method!=='problems.list' ? {...values,pin} : values
+    await new Promise(resolve=>setTimeout(resolve,Math.max(0,400-(Date.now()-this.last))))
+    this.last=Date.now()
+    const response=await fetch('https://polygon.codeforces.com/api/'+method,{
+      method:'POST',body:signed(method,params,key,secret),redirect:'error',
+      signal:AbortSignal.timeout(25000),credentials:'omit'
+    })
+    let body
+    try { body=await response.json() as {status:string;result:unknown;comment?:string} }
+    catch { throw Error('Polygon не вернул JSON. HTTP '+response.status) }
+    if(!response.ok || body.status!=='OK') {
+      const why = /pin/i.test(body.comment??'')?'Проверьте PIN.':
+        /signature|apiKey|apiSig/i.test(body.comment??'')?'Проверьте ключ, секрет и часы компьютера.':'Проверьте данные и доступ к задаче.'
+      throw Error(method+' · HTTP '+response.status+'. '+why)
+    }
+    return body.result
+  }
+  private async summary() {
+    const items=await this.call('problems.list',{id:this.auth.id}) as Array<{
+      id:number;name:string;owner:string;revision:number;workingCopyRevision?:number
+      modified:boolean;accessType:string;deleted?:boolean
+    }>
+    const item=items.find(i=>String(i.id)===this.auth.id&&!i.deleted)
+    if(!item) throw Error('Задача не найдена или нет доступа.')
+    return item
+  }
+  async read():Promise<Remote> {
+    const before=await this.summary()
+    const params={problemId:this.auth.id}
+    const info=await this.call('problem.info',params) as {timeLimit:number;memoryLimit:number}
+    const languages=await this.call('problem.statements',params) as Record<string,Params>
+    const ru=languages.russian
+    if(!ru) throw Error('В задаче нет русского условия. Запись отключена.')
+    const data={title:ru.name,legend:ru.legend,input:ru.input,output:ru.output,notes:ru.notes??'',
+      timeLimitMs:info.timeLimit,memoryLimitMb:info.memoryLimit}
+    checkFields(data)
+    for(const k of ['legend','input','output','notes'] as const) data[k]=data[k].replace(/\r\n/g,'\n')
+    const after=await this.summary()
+    if(before.revision!==after.revision || before.modified!==after.modified ||
+      (before.workingCopyRevision!==undefined&&before.workingCopyRevision!==after.workingCopyRevision))
+      throw Error('Рабочая копия изменилась во время чтения. Сравните повторно.')
+    return {id:after.id,owner:after.owner,name:after.name,access:after.accessType,
+      revision:after.revision,working:after.workingCopyRevision??0,modified:after.modified,data:fields(data)}
+  }
+}
+
+export function pushBlock(remote:Remote,target?:Fields) {
+  if(!['WRITE','OWNER'].includes(remote.access)) return 'Для записи нужны права WRITE или OWNER.'
+  if(![remote.working,remote.revision].every(n=>Number.isSafeInteger(n)&&n>0))
+    return 'Ревизия задачи или рабочей копии неизвестна. Проверьте копию на сайте и сравните заново.'
+  if(remote.working<remote.revision)
+    return 'Рабочая копия устарела. Проверьте правки на сайте, выполните Update working copy в Polygon и сравните заново.'
+  if(remote.working!==remote.revision) return 'Ревизии не совпадают. Проверьте копию в Polygon и сравните заново.'
+  if(target && target.timeLimitMs!==remote.data.timeLimitMs &&
+     (target.timeLimitMs<250||target.timeLimitMs>15000||target.timeLimitMs%50))
+    return 'Время в Polygon — 250–15000 мс с шагом 50.'
+  if(target && target.memoryLimitMb!==remote.data.memoryLimitMb &&
+     (target.memoryLimitMb<4||target.memoryLimitMb>1024))
+    return 'Память в Polygon — 4–1024 МБ.'
+  return ''
+}
+export function syncStatus(base:{data:Fields;revision:number|null}|null,local:Fields,remote:Remote) {
+  const localChanges=base && keys.some(k=>local[k]!==base.data[k])
+  const incoming=base && (remote.working!==base.revision || keys.some(k=>remote.data[k]!==base.data[k]))
+  const blocked=pushBlock(remote)
+  const stale=remote.working>0 && remote.revision>0 && remote.working!==remote.revision
+  const status=stale?'Рабочая копия Polygon не совпадает с последней ревизией.':
+    !base?'Первая синхронизация. Выполните Pull для привязки папки.':
+    !base.revision?'Номер общей ревизии неизвестен. Сначала выполните Pull.':
+    incoming?(localChanges?'Изменения с обеих сторон. Сначала объедините их через Pull.':
+      'Локальная версия отстаёт. Получите изменения через Pull.'):
+    localChanges?'Есть локальные правки.':'Всё синхронизировано.'
+  return {status,blocked,baseRevision:base?.revision??null,
+    pull:!stale && (!base||!!incoming),push:!blocked && !!localChanges && !incoming}
+}
+
+export function sameRemote(a:Remote,b:Remote) {
+  return a.id===b.id && a.owner===b.owner && a.name===b.name && a.revision===b.revision &&
+    a.working===b.working && a.modified===b.modified && a.access===b.access &&
+    keys.every(k=>a.data[k]===b.data[k])
+}
+
+// No automatic retries, commit, resets or package builds. A failed request may already have applied.
+export async function pushChanges(api:Pick<Polygon,'read'|'call'>, remote:Remote, target:Fields) {
+  checkFields(target)
+  const blocked=pushBlock(remote,target)
+  if(blocked) throw Error(blocked)
+  const statement:Params={problemId:String(remote.id),lang:'russian'}
+  const info:Params={problemId:String(remote.id)}
+  for(const key of keys) {
+    if(remote.data[key]===target[key]) continue
+    if(key==='timeLimitMs') {
+      info.timeLimit=String(target[key])
+    } else if(key==='memoryLimitMb') {
+      info.memoryLimit=String(target[key])
+    } else statement[key==='title'?'name':key]=target[key]
+  }
+  const fresh=await api.read()
+  if(!sameRemote(remote,fresh)) throw Error('В Polygon уже есть новые правки. Сравните заново.')
+  try {
+    if(Object.keys(statement).length>2) await api.call('problem.saveStatement',statement)
+    if(Object.keys(info).length>1) {
+      if(Object.keys(statement).length>2) {
+        const partial=await api.read()
+        if(!sameRemote({...remote,modified:partial.modified,data:{...target,
+          timeLimitMs:remote.data.timeLimitMs,memoryLimitMb:remote.data.memoryLimitMb}},partial))
+          throw Error('Часть данных изменилась.')
+      }
+      await api.call('problem.updateInfo',info)
+    }
+    const after=await api.read()
+    if(!sameRemote({...remote,modified:after.modified,data:target},after)) throw Error('Данные не совпали.')
+    return after
+  } catch {
+    throw Error('Запись не подтверждена. Часть изменений могла сохраниться. Сравните с Polygon заново перед отправкой.')
+  }
+}

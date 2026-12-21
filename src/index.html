@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>PolyDesk</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="../dist/editor.js"></script>
+  <script defer src="../dist/comparison.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M3 18V6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v2M3 18l2-7h17l-2.1 7.5A2 2 0 0 1 18 20H5a2 2 0 0 1-2-2Z"/></symbol>
+    <symbol id="page" viewBox="0 0 24 24"><path d="M6 3h8l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM13 3v6h6M8 13h7m-7 4h5"/></symbol>
+    <symbol id="code" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5m-3-13-4 16"/></symbol>
+    <symbol id="watch" viewBox="0 0 24 24"><circle cx="12" cy="14" r="8"/><path d="M10 2h4m-2 4V2m6 6 2-2m-8 8 3-4"/></symbol>
+    <symbol id="chip" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9Z"/></symbol>
+    <symbol id="saveIcon" viewBox="0 0 24 24"><path d="M4 3h12l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4a1 1 0 0 1 1-1ZM8 3v6h7V3M7 21v-8h10v8"/></symbol>
+    <symbol id="copyIcon" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></symbol>
+    <symbol id="book" viewBox="0 0 24 24"><path d="M12 6C8 3 6 4 2 4v15c4 0 6-1 10 2 4-3 6-2 10-2V4c-4 0-6-1-10 2v15"/></symbol>
+    <symbol id="pc" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="13" rx="2"/><path d="M2 20h20"/></symbol>
+    <symbol id="archiveIcon" viewBox="0 0 24 24"><path d="M3 3h18v5H3zM5 8v12h14V8m-9 4h4"/></symbol>
+    <symbol id="historyIcon" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l4 2"/></symbol>
+    <symbol id="mergeIcon" viewBox="0 0 24 24"><path d="M6 3v12m12 6V9a3 3 0 0 0-3-3H9m2-2L9 6l2 2M6 17v4m-3-3 3 3 3-3"/></symbol>
+    <symbol id="cloudIcon" viewBox="0 0 24 24"><path d="M6 18a5 5 0 1 1 0-10 7 7 0 0 1 13 3 4 4 0 0 1-1 7M12 12v9m-3-6 3-3 3 3"/></symbol>
+  </svg>
+  <aside>
+    <div class="brand"><svg viewBox="0 0 34 36" aria-hidden="true"><path fill="#5548df" d="M2 8 17 0l15 8v17l-15 9L2 25Z"/><path fill="#938bfd" d="M2 8 17 0l15 8-15 9Z"/><path fill="#372ba8" d="m17 17 15-9v17l-15 9Z"/><path fill="white" d="m9 12 8-4 8 4-8 5-4-2v9l-4-2Z"/></svg>PolyDesk</div>
+    <button id="new"><svg><use href="#plus"/></svg>Создать задачу</button>
+    <button id="open"><svg><use href="#folder"/></svg>Открыть папку</button>
+    <button id="zip"><svg><use href="#archiveIcon"/></svg>Импорт ZIP</button>
+    <button id="copy"><svg><use href="#copyIcon"/></svg>Сохранить копию</button>
+    <hr>
+    <div class="label">Задача</div>
+    <button id="statement" class="selected"><svg><use href="#page"/></svg>Условие</button>
+    <button id="examples"><svg><use href="#code"/></svg>Примеры <span id="count">0</span></button>
+    <button id="history"><svg><use href="#historyIcon"/></svg>История</button>
+    <button id="disk"><svg><use href="#mergeIcon"/></svg>Сравнить с диском</button>
+    <button id="cloud"><svg><use href="#cloudIcon"/></svg>Polygon API</button>
+    <div class="spacer"></div>
+    <button id="drafts"><svg><use href="#page"/></svg>Черновики</button>
+    <button id="sample"><svg><use href="#book"/></svg>Открыть образец</button>
+    <hr>
+    <div class="mode"><svg><use href="#pc"/></svg>Локальный режим</div>
+  </aside>
+  <main>
+    <header>
+      <svg><use href="#folder"/></svg><strong id="location">Новая задача</strong>
+      <div class="spacer"></div><span id="status" role="status">Черновик</span>
+      <button id="save" disabled><svg><use href="#saveIcon"/></svg>Сохранить</button>
+    </header>
+    <div id="alert" role="alert" hidden><span></span><button aria-label="Закрыть сообщение">×</button></div>
+    <section>
+      <input id="title" placeholder="Название задачи" aria-label="Название задачи" autocomplete="off" autofocus>
+      <div class="limits">
+        <label><svg><use href="#watch"/></svg>Время<input id="time" type="number" min="1" value="1000" aria-label="Время в миллисекундах">мс</label>
+        <label><svg><use href="#chip"/></svg>Память<input id="memory" type="number" min="1" value="256" aria-label="Память в мегабайтах">МБ</label>
+      </div>
+      <div id="editor">
+        <nav>
+          <button id="legend" class="selected">Условие</button>
+          <button id="input">Входные данные</button>
+          <button id="output">Выходные данные</button>
+          <button id="notes">Примечание</button>
+        </nav>
+        <div class="paper">
+          <textarea id="text" aria-label="Текст условия" placeholder="Напишите условие задачи…" spellcheck="false"></textarea>
+          <footer><span id="filename">legend.tex</span><span id="readonly" hidden>Только чтение</span><div class="spacer"></div><span id="length"></span></footer>
+        </div>
+      </div>
+      <div id="samples" hidden><h2>Примеры</h2><div id="pairs"></div></div>
+    </section>
+  </main>
+  <dialog id="panel" aria-labelledby="heading">
+    <div class="panelTop"><h2 id="heading"></h2><button id="dismiss" aria-label="Закрыть">×</button></div>
+    <div class="scroll">
+      <div id="auth" hidden>
+        <p>Подключение по ID задачи. Ключ и секрет нужны только на время работы приложения. PIN вводится для конкретной задачи.</p>
+        <label>ID задачи<input id="problemId" inputmode="numeric" placeholder="Например, 12345"></label>
+        <label>Ключ API<input id="key" type="password" autocomplete="off"></label>
+        <label>Секрет API<input id="secret" type="password" autocomplete="off"></label>
+        <label>PIN задачи<input id="pin" type="password" autocomplete="off" placeholder="Если требуется"></label>
+        <p>Синхронизируются название, четыре раздела русского условия и лимиты. Примеры, тесты, решения и другие языки остаются без изменений. Чтение через API может создать вашу рабочую копию на сайте.</p>
+      </div>
+      <div id="details"></div>
+      <div id="impact" hidden></div>
+      <div id="problemError" role="alert"></div>
+    </div>
+    <div class="actions">
+      <button id="forget">Забыть ключ</button>
+      <button id="download">Скачать условие и лимиты</button>
+      <button id="polygon" class="primary">Сравнить с Polygon</button>
+      <button id="back">← К сравнению</button>
+      <button id="reviewPull">Проверить Pull</button>
+      <button id="reviewPush" class="primary">Проверить Push</button>
+      <button id="accept">Применить локально</button>
+      <button id="push" class="primary">Push в черновик Polygon</button>
+    </div>
+  </dialog>
+  <dialog id="saveError" aria-labelledby="saveErrorTitle" aria-describedby="saveErrorReason">
+    <div class="panelTop"><h2 id="saveErrorTitle">Не удалось сохранить задачу</h2></div>
+    <div class="scroll"><p id="saveErrorReason"></p></div>
+    <div class="actions"><button id="saveErrorOk" class="primary" type="button">Вернуться к задаче</button></div>
+  </dialog>
+</body>
+</html>

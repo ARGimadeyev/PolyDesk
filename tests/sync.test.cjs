@@ -1,0 +1,266 @@
+const {test} = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs/promises')
+const os = require('node:os')
+const path = require('node:path')
+const {mergeFields, changes, resolveFields, Storage} = require('../dist/versions')
+const {createProject,saveProject,openProject} = require('../dist/project')
+const {readArchive} = require('../dist/archive')
+const {Polygon, signed, pushChanges} = require('../dist/polygon')
+const base = {title:'Пример',legend:'one\ntwo\nthree\n',input:'A',output:'B',notes:'',timeLimitMs:1000,memoryLimitMb:256}
+async function temp(t){
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'PolyDesk версия '))
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}))
+  return dir
+}
+test('независимые изменения в полях и строках, конфликт и явный выбор',()=>{
+  const a={...base,legend:'A\ntwo\nthree\n',title:'наш',timeLimitMs:1500}
+  const b={...base,legend:'one\ntwo\nB\n',title:'их',notes:'новое'}
+  const m=mergeFields(base,a,b)
+  assert.deepEqual(m.conflicts,['title'])
+  assert.throws(()=>resolveFields(m,{}))
+  assert.deepEqual(resolveFields(m,{title:'other'}),{...a,title:'их',notes:'новое',legend:'A\ntwo\nB\n'})
+  assert.deepEqual(mergeFields(null,a,b).conflicts.sort(),['legend','notes','timeLimitMs','title'])
+  assert.equal(mergeFields(base,{...a,legend:'x'},{...b,legend:'y'}).conflicts.includes('legend'),true)
+  assert.equal(changes(base,a).find(d=>d.key==='title').lines[0].removed,true)
+})
+test('импорт, сохранение всех секций, история и база обмена независимы от автосохранений',async t=>{
+  const dir=await temp(t), root=path.join(dir,'тест')
+  const store=new Storage(path.join(dir,'профиль'))
+  const p=await createProject(root,{...base,examples:[{input:'a',output:'b'}]})
+  assert.equal(p.data.input,'A')
+  assert.equal(p.data.examples[0].input,'a')
+  await store.record(root,p.data,'Начало')
+  await store.bind(root,'user/123',base)
+  await saveProject(p,{...base,notes:'Правка'})
+  const saved=await openProject(root)
+  assert.equal(saved.data.notes,'Правка')
+  await store.record(root,saved.data,'Авто')
+  await store.record(root,saved.data,'Авто')
+  const list=await store.list(root)
+  assert.equal(list.length,2)
+  assert.deepEqual(await store.version(root,list[1].id),base)
+  assert.deepEqual(await store.common(root,'user/123'),{data:base,revision:null})
+  assert.equal(await store.common(root,'other/123'),null)
+  await assert.rejects(store.version(root,'../secret'))
+})
+test('подпись кодирует параметры только после подписания',()=>{
+  const args=signed('problem.saveStatement',{legend:'текст + &=',lang:'russian'},'key','secret',123,'abcdef')
+  const hash=require('node:crypto').createHash('sha512').update('abcdef/problem.saveStatement?apiKey=key&lang=russian&legend=текст + &=&time=123#secret').digest('hex')
+  assert.equal(args.get('apiSig'),'abcdef'+hash)
+  assert.equal(args.get('legend'),'текст + &=')
+  assert.ok(!args.toString().includes('secret'))
+})
+test('отправка только изменённых полей, сверка до и после, отказ при изменении копии',async()=>{
+  const snapshot={id:123,name:'demo',owner:'teacher',access:'WRITE',revision:3,working:3,modified:false,data:base}
+  let remote=snapshot
+  const calls=[]
+  const api={read:async()=>remote,call:async(method,args)=>{
+    calls.push([method,args])
+    remote={...remote,modified:true,data:{...base,legend:args.legend}}
+  }}
+  const updated={...base,legend:'текст'}
+  await pushChanges(api,snapshot,updated)
+  assert.deepEqual(calls,[['problem.saveStatement',{problemId:'123',lang:'russian',legend:'текст'}]])
+  await assert.rejects(pushChanges(api,snapshot,updated))
+  assert.equal(calls.length,1)
+  await assert.rejects(pushChanges(api,{...remote,access:'READ'},base))
+  assert.equal(calls.length,1)
+})
+test('ZIP Polygon из локального образца', {skip:!process.env.POLYDESK_ZIP}, async()=>{
+  const result=await readArchive(process.env.POLYDESK_ZIP)
+  assert.ok(result.data.title.length && result.data.legend.length)
+  assert.ok(result.data.memoryLimitMb>0)
+  assert.ok(Array.isArray(result.data.examples))
+  assert.ok(result.revision===null || result.revision>0)
+})
+const {makeArchive}=require('./archive.cjs')
+test('ZIP с CRLF, лимитами и примером, запрет DTD, исходный файл не изменяется',async t=>{
+  const dir=await temp(t),file=path.join(dir,'задача.zip')
+  await makeArchive(file)
+  const before=await fs.readFile(file)
+  const {data,revision}=await readArchive(file)
+  assert.equal(revision,7)
+  assert.equal(data.legend,'Первая\nСередина\nПоследняя')
+  assert.equal(data.memoryLimitMb,128)
+  assert.deepEqual(data.examples,[{input:'1 2\n',output:'3\n'}])
+  assert.deepEqual(await fs.readFile(file),before)
+  assert.deepEqual(await fs.readdir(dir),['задача.zip'])
+  await makeArchive(file,'<!DOCTYPE problem><problem/>')
+  await assert.rejects(readArchive(file),/problem.xml/)
+})
+test('доступ к API только по HTTPS, ключ и PIN не попадают в адрес или текст ошибки',async t=>{
+  const requests=[]
+  t.mock.method(global,'fetch',async(url,params)=>{
+    requests.push({url,params})
+    const method=url.split('/').pop()
+    const result={
+      'problems.list':[{id:123,name:'demo',owner:'me',revision:4,workingCopyRevision:4,accessType:'WRITE',modified:false}],
+      'problem.info':{timeLimit:1000,memoryLimit:256},
+      'problem.statements':{russian:{name:'Пример',legend:'one\r\ntwo\r\nthree\r\n',input:'A',output:'B',notes:''}}
+    }[method]
+    return Response.json({status:'OK',result})
+  })
+  const api=new Polygon({id:'123',key:'testkey',secret:'testsecret',pin:'1234'})
+  assert.deepEqual((await api.read()).data,base)
+  assert.equal(requests.length,4)
+  for(const {url,params} of requests){
+    assert.match(url,/^https:\/\/polygon\.codeforces\.com\/api\/[a-z.]+$/i)
+    assert.equal(params.method,'POST')
+    assert.equal(params.redirect,'error')
+    assert.equal(params.body.has('pin'),!url.endsWith('problems.list'))
+    assert.ok(!params.body.toString().includes('testsecret'))
+  }
+})
+test('частичная запись не повторяется после потери ответа',async()=>{
+  const remote={id:123,owner:'me',name:'demo',revision:1,working:1,modified:false,access:'WRITE',data:base}
+  let count=0
+  const api={read:async()=>remote,call:async()=>{count++;throw Error('timeout')}}
+  await assert.rejects(pushChanges(api,remote,{...base,title:'Другое',timeLimitMs:2000}),/не подтверждена/)
+  assert.equal(count,1)
+})
+test('черновики без папки переживают перезапуск, новый ввод обновляет одну запись',async t=>{
+  const dir=await temp(t)
+  const storage=new Storage(dir)
+  const draft={...base,title:'',legend:'Только начал'}
+  const id=await storage.writeDraft(undefined,draft)
+  await storage.writeDraft(id,{...draft,legend:'Продолжил'})
+  const restarted=new Storage(dir)
+  const rows=await restarted.drafts()
+  assert.equal(rows.length,1)
+  assert.equal((await restarted.readDraft(id)).legend,'Продолжил')
+  await assert.rejects(restarted.readDraft('../versions'))
+  await restarted.clearDraft(id)
+  assert.equal((await restarted.drafts()).length,0)
+})
+test('изменение того же черновика без смены ревизии блокирует отправку до первого запроса записи', async()=>{
+  const plan={id:123,name:'demo',owner:'me',revision:4,working:4,access:'WRITE',modified:true,data:base}
+  let written=false
+  const api={read:async()=>({...plan,data:{...base,notes:'Правка на сайте'}}),call:async()=>{written=true}}
+  await assert.rejects(pushChanges(api,plan,{...base,title:'Изменено'}),/новые правки/)
+  assert.equal(written,false)
+})
+test('два запроса записи разделены проверкой, неподдерживаемые поля не отправляются',async()=>{
+  let state={id:123,name:'demo',owner:'me',revision:4,working:4,access:'WRITE',modified:false,data:base}
+  const actions=[]
+  const api={read:async()=>{actions.push('read');return state},call:async(method,params)=>{
+    actions.push(method)
+    if(method==='problem.saveStatement'){
+      assert.deepEqual(params,{problemId:'123',lang:'russian',input:'Новый ввод'})
+      state={...state,modified:true,data:{...state.data,input:params.input}}
+    }else{
+      assert.deepEqual(params,{problemId:'123',timeLimit:'1500'})
+      state={...state,data:{...state.data,timeLimitMs:Number(params.timeLimit)}}
+    }
+  }}
+  await pushChanges(api,state,{...base,input:'Новый ввод',timeLimitMs:1500})
+  assert.deepEqual(actions,['read','problem.saveStatement','read','problem.updateInfo','read'])
+})
+
+test('правки относительно общей версии, в том числе одинаковые и без базы',()=>{
+  const {origins}=require('../dist/versions')
+  const mine={...base,legend:base.legend+'моя строка\n',title:'вместе'}
+  const other={...base,notes:'на сайте',title:'вместе'}
+  const review=origins(base,mine,other)
+  assert.deepEqual(review.mine.map(d=>d.key),['title','legend'])
+  assert.deepEqual(review.theirs.map(d=>d.key),['title','notes'])
+  assert.equal(review.mine[1].lines.find(l=>l.added).value,'моя строка\n')
+  assert.equal(origins(null,mine,other),null)
+})
+test('итоговый diff сравнивает каждое место записи с результатом выбора',()=>{
+  const {effects}=require('../dist/versions')
+  const local={...base,legend:base.legend+'моя строка\n',title:'мой'}
+  const remote={...base,title:'сайт',notes:'примечание'}
+  const m=mergeFields(base,local,remote)
+  assert.throws(()=>effects(m,{},base,['legend']),/Выберите/)
+  const push=effects(m,{title:'other'},base,['legend'])
+  assert.deepEqual(push.server.map(d=>d.key),['legend'])
+  assert.equal(push.server[0].lines.find(l=>l.added).value,'моя строка\n')
+  assert.deepEqual(push.disk.map(d=>d.key),['title','legend','notes'])
+  assert.deepEqual(push.editor.map(d=>d.key),['title','notes'])
+  assert.equal(push.result.title,'сайт')
+  const pull=effects(m,{title:'local'},local)
+  assert.deepEqual(pull.server,[])
+  assert.deepEqual(pull.disk.map(d=>d.key),['notes'])
+  assert.equal(pull.result.title,'мой')
+  assert.deepEqual(effects(mergeFields(base,base,remote),{},base).server,[])
+  assert.deepEqual(effects(mergeFields(base,local,base),{},local).disk,[])
+})
+test('причина недоступности Push соответствует реальному запрету отправки',async()=>{
+  const {pushBlock}=require('../dist/polygon')
+  const r={revision:2,working:2,access:'WRITE',data:base}
+  assert.equal(pushBlock(r),'')
+  assert.equal(pushBlock({...r,access:'OWNER'}),'')
+  for(const [patch,re] of [[{access:'READ'},/WRITE/],[{working:1},/Update working copy/],
+    [{working:0},/неизвестна/i],[{revision:undefined},/неизвестна/i],[{working:3},/не совпадают/]]) {
+    const blocked={...r,...patch}
+    assert.match(pushBlock(blocked),re)
+    await assert.rejects(pushChanges({},blocked,base),re)
+  }
+})
+test('добавление строки после текста без перевода не удаляет прежнюю строку',()=>{
+  const delta=(a,b)=>changes({...base,legend:a},{...base,legend:b})[0].lines
+  const lines=delta('Раз','Раз\nДва\nТри')
+  assert.equal(lines.some(l=>l.removed),false)
+  assert.equal(lines.find(l=>l.added).value,'Два\nТри\n')
+  assert.equal(delta('Раз','Раз\n').find(l=>l.added).value,'\n')
+})
+test('недопустимые новые лимиты блокируют уже предварительную проверку Push',async()=>{
+  const {pushBlock}=require('../dist/polygon')
+  const r={revision:1,working:1,access:'OWNER',data:base}
+  for(const [patch,re] of [[{timeLimitMs:251},/шагом 50/],[{memoryLimitMb:1025},/1024/]]) {
+    const target={...base,...patch}
+    assert.match(pushBlock(r,target),re)
+    await assert.rejects(pushChanges({},r,target),re)
+    assert.equal(pushBlock({...r,data:target},target),'')
+  }
+})
+test('состояние синхронизации: Push только поверх известной актуальной базы',()=>{
+  const {syncStatus}=require('../dist/polygon')
+  const common={data:base,revision:7}
+  const local={...base,legend:'Правка на ноутбуке'}
+  const server={working:7,revision:7,access:'WRITE',data:base}
+  const site={...server,data:{...base,notes:'Правка в Polygon'}}
+  const status=(b,l,r)=>{const s=syncStatus(b,l,r);return [s.pull,s.push]}
+  assert.deepEqual(status(common,base,server),[false,false])
+  assert.deepEqual(status(common,local,server),[false,true])
+  assert.deepEqual(status(common,base,site),[true,false])
+  assert.deepEqual(status(common,local,site),[true,false])
+  assert.deepEqual(status(common,local,{...server,working:8,revision:8}),[true,false])
+  assert.deepEqual(status(common,local,{...server,revision:8}),[false,false])
+  assert.deepEqual(status(common,local,{...server,access:'READ'}),[false,false])
+  assert.deepEqual(status({data:base,revision:null},local,server),[true,false])
+  assert.deepEqual(status(null,local,server),[true,false])
+  const merged=resolveFields(mergeFields(base,local,site.data),{})
+  assert.deepEqual(status({data:site.data,revision:7},merged,site),[false,true])
+  assert.deepEqual(changes(site.data,merged).map(d=>d.key),['legend'])
+})
+test('ревизия общей версии переживает перезапуск, старая база без номера читается',async t=>{
+  const dir=await temp(t)
+  const store=new Storage(dir)
+  await store.bind('project','id',base,7)
+  const restarted=new Storage(dir)
+  assert.deepEqual(await restarted.common('project','id'),{data:base,revision:7})
+  await store.bind('project','id',base)
+  assert.deepEqual(await restarted.common('project','id'),{data:base,revision:null})
+})
+test('выборочная отправка сохраняет неотправленные правки локально и не откатывает сайт',async()=>{
+  const {selectChanges}=require('../dist/versions')
+  const site={...base,notes:'от коллеги',input:'новый ввод'}
+  const local={...site,legend:'моё условие',memoryLimitMb:512}
+  const target=selectChanges(site,local,['legend'])
+  assert.deepEqual(target,{...site,legend:'моё условие'})
+  assert.deepEqual(changes(target,local).map(d=>d.key),['memoryLimitMb'])
+  assert.throws(()=>selectChanges(site,local,[]))
+  assert.throws(()=>selectChanges(site,local,['notes']))
+  assert.throws(()=>selectChanges(site,local,['unknown']))
+  let server={id:123,name:'demo',owner:'me',access:'WRITE',revision:7,working:7,modified:true,data:site}
+  const calls=[]
+  const api={read:async()=>server,call:async(method,body)=>{
+    calls.push({method,body})
+    server={...server,data:{...site,legend:body.legend}}
+  }}
+  await pushChanges(api,server,target)
+  assert.deepEqual(calls,[{method:'problem.saveStatement',body:{problemId:'123',lang:'russian',legend:'моё условие'}}])
+  assert.deepEqual(server.data,target)
+})
