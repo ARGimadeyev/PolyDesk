@@ -182,6 +182,12 @@ export class Storage {
   async clearDraft(id:string) {
     await fs.unlink(this.draftPath(id))
   }
+  async cachePdf(root:string,key:string,pdf:Buffer) {
+    await fs.writeFile(join(await this.folder(root),key+'.pdf'),pdf,{mode:0o600})
+  }
+  async pdf(root:string,key:string) {
+    return fs.readFile(join(this.dir,hash(root),key+'.pdf')).catch(()=>undefined)
+  }
   async problemId(root:string):Promise<string|undefined> {
     const ref=await load(join(this.dir,hash(root),'polygon.json'))
     return typeof ref?.identity==='string'?ref.identity.match(/\/([1-9]\d{0,14})$/)?.[1]:undefined

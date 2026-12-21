@@ -5,7 +5,7 @@ type Params=Record<string,string>
 export type Credentials={id:string; key:string; secret:string; pin?:string}
 export type Remote={
   id:number; name:string; owner:string; revision:number; working:number; modified:boolean
-  access:string; data:Fields
+  access:string; data:Fields; printSections?:import('./model').PrintSections
 }
 
 export function signed(method:string, values:Params, key:string, secret:string,
@@ -66,7 +66,7 @@ export class Polygon {
   async read():Promise<Remote> {
     const before=await this.summary()
     const params={problemId:this.auth.id}
-    const info=await this.call('problem.info',params) as {timeLimit:number;memoryLimit:number}
+    const info=await this.call('problem.info',params) as {timeLimit:number;memoryLimit:number;inputFile?:string;outputFile?:string}
     const languages=await this.call('problem.statements',params) as Record<string,Params>
     const ru=languages.russian
     if(!ru) throw Error('В задаче нет русского условия. Запись отключена.')
@@ -79,7 +79,8 @@ export class Polygon {
       (before.workingCopyRevision!==undefined&&before.workingCopyRevision!==after.workingCopyRevision))
       throw Error('Рабочая копия изменилась во время чтения. Сравните повторно.')
     return {id:after.id,owner:after.owner,name:after.name,access:after.accessType,
-      revision:after.revision,working:after.workingCopyRevision??0,modified:after.modified,data:fields(data)}
+      revision:after.revision,working:after.workingCopyRevision??0,modified:after.modified,data:fields(data),
+      printSections:{inputFile:info.inputFile||'stdin',outputFile:info.outputFile||'stdout',scoring:ru.scoring??'',interaction:ru.interaction??''}}
   }
 }
 

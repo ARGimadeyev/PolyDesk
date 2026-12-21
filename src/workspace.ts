@@ -1,4 +1,5 @@
 import {join,basename} from 'node:path'
+import {previewKey,renderPdf} from './pdf'
 import {Library} from './library'
 import {Vault} from './vault'
 import {app,safeStorage,dialog,type BrowserWindow} from 'electron'
@@ -72,20 +73,27 @@ export class Workspace {
     await this.record(p)
     return this.saved(await saveProject(p,draft))
   }
+  async statement(draft:import('./model').Problem) {
+    const p=this.project
+    const data={...draft,printSections:p?.data.printSections}
+    return (p && await this.store.pdf(p.root,previewKey(data)))??renderPdf(data)
+  }
   private async importZip() {
     const selected=await dialog.showOpenDialog(this.win,{title:'Архив Polygon',properties:['openFile'],
       filters:[{name:'ZIP',extensions:['zip']}]})
     if(selected.canceled || !this.canDiscard()) return
     const {readArchive}=await import('./archive.js')
-    const {data,revision}=await readArchive(selected.filePaths[0])
+    const {data,revision,pdf}=await readArchive(selected.filePaths[0])
     const choice=dialog.showMessageBoxSync(this.win,{type:'question',message:data.title,
       detail:'Ревизия '+(revision??'—')+' · Примеров: '+data.examples.length+
-        '\nИмпортируем русское условие, лимиты и примеры. Другие языки, разбор, вложения, решения и тесты останутся в исходном ZIP.',
+        '\nИмпортируем русское условие, лимиты и примеры. Оценивание и взаимодействие сохраняются для PDF. Другие языки, разбор, вложения, решения и тесты останутся в исходном ZIP.',
       buttons:['Отмена','Выбрать пустую папку'],cancelId:0,defaultId:1})
     if(choice!==1) return
     const root=await this.pick(true)
     if(!root) return
     const project=await createProject(root,data)
+    if(pdf) try {await this.store.cachePdf(root,previewKey(project.data),pdf)}
+    catch {this.warning='Исходный PDF не сохранён. Предпросмотр потребует локальной сборки.'}
     return this.saved(project)
   }
   private connect(auth?:Credentials) {
@@ -249,7 +257,7 @@ export class Workspace {
     const {api,identity,session}=this.connect(auth)
     const remote=await api.read()
     this.auth=session
-    const next=await createProject(root,remote.data)
+    const next=await createProject(root,{...remote.data,printSections:remote.printSections})
     try {await this.store.bind(root,identity,remote.data,remote.working)}
     catch {this.warning='Общая версия недоступна. При следующем сравнении проверьте все различия.'}
     return this.saved(next,session.id)

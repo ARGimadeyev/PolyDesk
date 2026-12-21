@@ -2,6 +2,7 @@ import {app, BrowserWindow, dialog, ipcMain, Menu} from 'electron'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import {Workspace, type Request} from './workspace'
+import {showPreview} from './previewWindow'
 const index = join(__dirname, '../src/index.html')
 const url = pathToFileURL(index).href
 let win: BrowserWindow
@@ -23,6 +24,16 @@ function canDiscard() {
 function trusted(e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
   return e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame && e.senderFrame.url === url
 }
+let rendering=false
+ipcMain.handle('preview', async (e, problem:import('./model').Problem) => {
+  if(!trusted(e) || rendering || win.getChildWindows().length) return
+  rendering=true
+  try {
+    const pdf=await workspace.statement({...problem,title:problem.title.trim()?problem.title:'Новая задача'})
+    if(!win.isDestroyed()) await showPreview(win,pdf)
+  } catch(e) {return e instanceof Error?e.message:'Не удалось открыть PDF.'}
+  finally {rendering=false}
+})
 ipcMain.on('dirty',(e, value) => { if (trusted(e)) dirty = value==='clean'||value==='draft'?value:'edited' })
 ipcMain.handle('project', async (e, action:string, request:Request) => {
   if (!trusted(e) || busy) return {kind:'error',error:'Дождитесь завершения операции.'}

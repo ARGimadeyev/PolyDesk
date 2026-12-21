@@ -9,7 +9,9 @@ export type Fields = Draft & {
   output: string
   notes: string
 }
+export type PrintSections = {scoring:string; interaction:string; inputFile:string; outputFile:string}
 export type Problem = Fields & {
+  printSections?: PrintSections
   examples: { input: string; output: string }[]
 }
 // Row positions refer to the current project only, never to Polygon.
@@ -32,9 +34,11 @@ export function parseMeta(text: string) {
   if (!Number.isSafeInteger(obj?.formatVersion) || obj.formatVersion < 1)
     throw Error('Неизвестная версия проекта. Проверьте поле formatVersion.')
   if (obj.language !== 'ru') throw Error('В этой версии поддерживаются условия на русском языке.')
+  if (obj.printSections!==undefined && ['scoring','interaction','inputFile','outputFile'].some(k=>typeof obj.printSections?.[k]!=='string'))
+    throw Error('Проверьте разделы PDF в problem.json.')
   checkExamples(obj.examples)
   checkDraft({...obj, legend:''})
-  return obj as Omit<Draft,'legend'> & { formatVersion:number; examples: Problem['examples'] }
+  return obj as Omit<Draft,'legend'> & Pick<Problem,'printSections'> & { formatVersion:number; examples: Problem['examples'] }
 }
 
 

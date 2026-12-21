@@ -5,18 +5,20 @@ import {checkFields, type Problem} from './model'
 
 const section='statement-sections/russian/'
 const props='statements/russian/problem-properties.json'
-const pick=/^(?:problem\.xml|statements\/russian\/problem-properties\.json|statement-sections\/russian\/(?:(?:name|legend|input|output|notes)\.tex|example\.\d+(?:\.a)?))$/
+const pick=/^(?:problem\.xml|statements\/russian\/problem-properties\.json|statement-sections\/russian\/(?:(?:name|legend|input|output|notes|scoring|interaction)\.tex|example\.\d+(?:\.a)?))$/
 
-// Only read named text entries. No path supplied by the ZIP is used on disk.
+// Only read allowlisted sections and the original PDF. No path supplied by the ZIP is used on disk.
 export async function readArchive(path:string) {
   const zip=await openPromise(path,{strictFileNames:true,autoClose:false})
   const files=new Map<string,string>()
+  let pdf:Buffer|undefined
   let total=0
   try {
     if(zip.entryCount>200000) throw Error('Слишком много записей в ZIP.')
     for await(const entry of zip.eachEntry()) {
       const name=entry.fileName
-      if(!pick.test(name)) continue
+      const original=name==='statements/.pdf/russian/problem.pdf'
+      if(original ? pdf || entry.uncompressedSize>16*1024**2 : !pick.test(name)) continue
       total+=entry.uncompressedSize
       if(files.has(name) || files.size>=1000 || total>32*1024**2 || entry.uncompressedSize>16*1024**2)
         throw Error('Повторяющийся или слишком большой файл условия в ZIP.')
@@ -30,6 +32,10 @@ export async function readArchive(path:string) {
       }
       const bytes=Buffer.concat(chunks)
       if(crc32(bytes)!==entry.crc32) throw Error('Повреждён файл в ZIP: '+name)
+      if(original){
+        if(bytes.subarray(0,5).toString()==='%PDF-') pdf=bytes
+        continue
+      }
       files.set(name,new TextDecoder('utf-8',{fatal:true}).decode(bytes).replace(/\r\n/g,'\n'))
     }
   } finally {zip.close()}
@@ -58,6 +64,10 @@ export async function readArchive(path:string) {
     memoryLimitMb:Number(suite?.getElementsByTagName('memory-limit')[0]?.textContent??prop.memoryLimit)/1048576,
     legend:read('legend'),input:read('input')??'',output:read('output')??'',notes:read('notes')??'',examples
   }
+  const printSections={inputFile:prop.inputFile||'stdin',outputFile:prop.outputFile||'stdout',
+    scoring:read('scoring')??'',interaction:read('interaction')??''}
+  if(!Object.values(printSections).every(v=>typeof v==='string')) throw Error('Некорректные разделы PDF в архиве.')
+  data.printSections=printSections
   checkFields(data)
-  return {data,revision:Number(root.getAttribute('revision'))||null}
+  return {data,pdf,revision:Number(root.getAttribute('revision'))||null}
 }

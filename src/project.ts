@@ -42,6 +42,7 @@ export async function openProject(root: string): Promise<Project> {
   const info = parseMeta(raw.replace(/^\uFEFF/, ''))
   const original = new Map([[meta, raw]])
   const data: Problem = {...limits(info), examples:info.examples, legend:'', input:'', output:'', notes:''}
+  if(info.printSections) data.printSections=info.printSections
   for (const key of sections) {
     const text = await read(root, section(key))
     data[key] = lf(text.replace(/^\uFEFF/, ''))
@@ -81,7 +82,7 @@ export function snapshotExamples(source:Project,draft:LocalExamples) {
 }
 function metadata(draft: LocalDraft, source?: Project) {
   if (draft.examples !== undefined) checkExamples(draft.examples)
-  if (!source) return json({formatVersion:1,...limits(draft),language:'ru',examples:draft.examples??[]})
+  if (!source) return json({formatVersion:1,...limits(draft),language:'ru',examples:draft.examples??[],printSections:draft.printSections})
   const info=previous(source)
   if (draft.examples) {
     info.examples=draft.examples.map(({input,output},i)=>{
