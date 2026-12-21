@@ -2,7 +2,7 @@
 
 Редактор олимпиадных задач для Windows, macOS и Linux. Работает с обычными папками. Основные операции доступны без сети. Связь с Polygon включается по действию пользователя. Эту сборку проверяли на Linux x64.
 
-[Что осталось](docs/known-issues.md) · [Что сделано](docs/changes.md) · [Карта проекта](docs/architecture.md) · [Порядок разработки](docs/roadmap.md)
+[Что осталось](docs/known-issues.md) · [Что сделано](docs/changes.md) · [Карта проекта](docs/architecture.md) · [Порядок разработки](docs/roadmap.md) · [Сравнение с Polygon](docs/polygon-coverage.md)
 
 ## Начало работы
 
