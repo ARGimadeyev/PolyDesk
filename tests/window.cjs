@@ -6,21 +6,25 @@ const {launch} = require('./launch.cjs')
 async function run() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(),'Окно PolyDesk '))
   const sample = path.join(root,'Сумма чисел')
-  const target = path.join(root,'Задача')
+  const {app, page, close, errors, tasks} = await launch()
+  const target = path.join(tasks,'Тест окна')
   await fs.cp('examples/sum',sample,{recursive:true})
-  await fs.mkdir(target)
-  const {app, page, close, errors} = await launch()
   const pick = dir => app.evaluate(({dialog}, dir) => {
     dialog.showOpenDialog = async () => ({canceled:!dir, filePaths:dir?[dir]:[]})
   },dir)
   const answer = index => app.evaluate(({dialog}, index) => {
     dialog.showMessageBoxSync = () => index
   },index)
-  const button = id => page.locator('#'+id).click()
+  const button = async id => {
+    if(id==='open'&&!(await page.locator('#panel').isVisible())) await page.locator('#tasks').click()
+    await page.locator('#'+id).click()
+  }
   const field = id => page.locator('#'+id)
-  const ready = () => page.locator('#open:enabled').waitFor()
+  const ready = () => page.locator('#tasks:enabled').waitFor()
   try {
     await page.context().setOffline(true)
+    assert.equal(await page.locator('aside #open,aside #zip,.mode').count(),0)
+    assert.equal(await page.locator('aside button').last().getAttribute('id'),'cloud')
     const brand=page.locator('.brand')
     assert.equal(await brand.textContent(),'PolyDesk')
     assert.ok(await brand.evaluate(el => {
@@ -35,6 +39,7 @@ async function run() {
     await pick(null)
     await button('open')
     await ready()
+    if(await field('panel').isVisible()) await button('dismiss')
     assert.equal(await field('title').inputValue(), 'Новая задача')
     await pick(sample)
     await answer(0)
@@ -102,8 +107,7 @@ async function run() {
     await page.getByLabel('Вывод 2',{exact:true}).fill(' 2\n')
     await page.getByRole('button',{name:'Удалить пример 1'}).click()
     assert.equal(await page.getByLabel('Ввод 1',{exact:true}).inputValue(),' 1\n')
-    const copied=path.join(root,'Примеры')
-    await fs.mkdir(copied)
+    const copied=path.join(tasks,'Сумма чисел')
     await pick(copied)
     await button('copy')
     await ready()

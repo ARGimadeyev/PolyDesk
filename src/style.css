@@ -8,7 +8,7 @@ button { display:flex; align-items:center; gap:11px; cursor:pointer; padding:10p
 button:enabled:hover:where(:not(.selected)) { background:var(--hover) }
 button:enabled:active { background:var(--tint) }
 button:disabled { cursor:default; opacity:.5 }
-button svg, .mode svg, header>svg, label svg { width:18px; height:18px; flex:none; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linejoin:round; stroke-linecap:round }
+button svg, header>svg, label svg { width:18px; height:18px; flex:none; fill:none; stroke:currentColor; stroke-width:1.75; stroke-linejoin:round; stroke-linecap:round }
 aside { width:221px; flex:none; border-right:1px solid var(--line); background:var(--panel); display:flex; flex-direction:column; padding:0 15px 20px; color:var(--secondary); gap:3px }
 .brand { display:flex; align-items:center; gap:8px; height:87px; padding:0 7px; font-size:22px; font-weight:750; letter-spacing:-.7px; color:var(--ink) }
 .brand img { flex:none }
@@ -18,7 +18,6 @@ hr { width:100%; border:0; border-top:1px solid var(--line); margin:16px 0 }
 aside .selected { color:var(--accent); background:var(--tint); font-weight:600 }
 #count { margin-left:auto; background:var(--hover); color:var(--secondary); font-size:12px; min-width:21px; border-radius:6px; padding:1px 5px }
 aside .selected #count { background:var(--surface); color:var(--accent) }
-.mode { display:flex; gap:10px; align-items:center; padding:0 12px; color:var(--muted); font-size:13px }
 .spacer { flex:1 }
 main, section, #editor, .paper { display:flex; flex-direction:column; flex:1; min-width:0; min-height:0 }
 header { display:flex; align-items:center; gap:10px; padding:0 32px; height:70px; border-bottom:1px solid var(--line); flex:none; color:var(--muted) }
@@ -145,3 +144,9 @@ nav { overflow-x:auto; scrollbar-width:thin; flex:none; align-items:center }
 
 .testText { white-space:pre-wrap; overflow-wrap:anywhere; max-height:23vh; overflow:auto; background:var(--panel); padding:12px; border-radius:8px; margin:4px 0 14px }
 #details>select { font:inherit; border:1px solid var(--border); padding:5px 12px; border-radius:6px; color:var(--accent); margin-top:10px }
+
+#cloud { color:var(--accent) }
+.actions:has(#transfer:not([hidden])) { justify-content:flex-start; gap:5px }
+.actions #chooseFolder { order:-1; margin-right:auto }
+.actions #transfer { margin-left:auto }
+nav { overflow-y:hidden }

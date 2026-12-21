@@ -151,10 +151,15 @@ function cloud(access:Extract<Reply,{kind:'access'}>) {
   update()
 }
 function library(data:Extract<Reply,{kind:'tasks'}>){
-  showPanel('Задачи',['chooseFolder'])
+  showPanel('Задачи',['open','zip','transfer','chooseFolder'])
+  byId('transfer').textContent=data.boundId?'Отправить в Polygon · #'+data.boundId:'Импорт из Polygon'
+  if(data.boundId) {
+    const more=add(details,'button','Импортировать другую задачу из Polygon')
+    more.onclick=()=>run('cloud','another')
+  }
   add(details,'h3','Папка задач')
   add(details,'p',data.folder??'Выберите общую папку. При сохранении и импорте каждая задача получит свою подпапку.')
-  byId('chooseFolder').textContent=data.folder?'Изменить рабочую папку':'Выбрать рабочую папку'
+  byId('chooseFolder').textContent=data.folder?'Сменить папку':'Выбрать папку'
   add(details,'small','Смена папки не переносит существующие файлы.')
   if(data.warning) add(details,'p',data.warning)
   if(data.folder) add(details,'h3','В этой папке · '+data.projects.length)
@@ -241,15 +246,18 @@ async function run(action:string,version?:string) {
     await autoSaving
     const args=request(action,version)
     if(unnamedDraft) args.draft.title='Новая задача'
-    if(action==='polygon'||action==='download'||action==='push'||action==='package') notice('Связь с Polygon…')
+    if(action==='transfer'||action==='polygon'||action==='download'||action==='push'||action==='package') notice('Связь с Polygon…')
     const reply=await window.desk.run(action,args)
     notice('')
-    if(!reply) return
+    if(!reply){
+      if(action==='open'||action==='zip') panel.close()
+      return
+    }
     if(reply.kind==='error') throw Error(reply.error)
     if(action==='polygon'||action==='download'||action==='package')
       field('key').value=field('secret').value=''
     if(reply.kind==='access'){
-      if(action==='cloud') field('problemId').value=reply.id??''
+      if(action==='cloud'||action==='transfer') field('problemId').value=version==='another'?'':reply.id??''
       if(action==='forget') field('pin').value=''
       cloud(reply)
       return
@@ -275,7 +283,7 @@ async function run(action:string,version?:string) {
       choose.focus()
       return
     }
-    if(reply.kind==='exported'){notice('ZIP исходников сохранён.');return}
+    if(reply.kind==='exported'){notice('Архив сохранён в '+reply.path);return}
     if(reply.kind==='archive'){
       add(details,'p','ZIP r'+reply.revision+' сохранён. Файлов тестов — '+reply.count+'.')
       byId('forget').hidden=false
@@ -295,7 +303,11 @@ async function run(action:string,version?:string) {
       }
       return
     }
-    if(reply.kind==='comparison'){comparison(reply);return}
+    if(reply.kind==='comparison'){
+      field('problemId').value=String(reply.remote.id)
+      comparison(reply)
+      return
+    }
     if(reply.kind==='impact'){showImpact(reply);return}
     if(reply.kind==='preview'){preview(reply);return}
     if(panel.open) panel.close()
@@ -339,7 +351,7 @@ async function run(action:string,version?:string) {
   }
 }
 
-for(const id of ['tasks','chooseFolder','stash','package','remember','drafts','new','open','sample','save','copy','zip','tests','export','cloud','disk','history','forget','polygon','download','reviewPull','reviewPush','accept','push'])
+for(const id of ['tasks','transfer','chooseFolder','stash','package','remember','drafts','new','open','sample','save','copy','zip','tests','export','cloud','disk','history','forget','polygon','download','reviewPull','reviewPush','accept','push'])
   byId(id).onclick=()=>run(id)
 for(const id of sections) byId(id).onclick=()=>selectTab(id)
 byId('preview').onclick=async()=>{

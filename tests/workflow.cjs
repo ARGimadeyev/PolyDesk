@@ -7,14 +7,13 @@ const {makeArchive}=require('./archive.cjs')
 
 async function test(){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'PolyDesk UI '))
-  const out=path.join(dir,'Моя папка')
+  const {app,page,errors,close,tasks}=await launch()
+  const out=path.join(tasks,'Кириллица и ZIP')
   const file=path.join(dir,'polygon.zip')
-  await fs.mkdir(out)
   await makeArchive(file)
-  const {app,page,errors,close}=await launch()
   const button=id=>page.locator('#'+id).click()
   const text=page.locator('#text')
-  const ready=()=>page.locator('#open:enabled').waitFor()
+  const ready=()=>page.locator('#tasks:enabled').waitFor()
   const done=()=>page.waitForFunction(()=>!document.getElementById('panel').open&&!document.getElementById('open').disabled)
   try {
     page.setDefaultTimeout(9500)
@@ -22,6 +21,7 @@ async function test(){
       dialog.showOpenDialog=async()=>({canceled:false,filePaths:[paths.shift()]})
       dialog.showMessageBoxSync=()=>1
     },[file,out])
+    await button('tasks')
     await button('zip')
     await ready()
     assert.equal(await page.locator('#title').inputValue(),'Кириллица и ZIP')
@@ -233,8 +233,7 @@ async function test(){
     assert.equal(await text.inputValue(),'До выбора папки')
     await button('examples')
     assert.equal(await page.getByLabel('Ввод 1',{exact:true}).inputValue(),'черновой ввод')
-    const unnamed=path.join(dir,'Без названия')
-    await fs.mkdir(unnamed)
+    const unnamed=path.join(tasks,'Новая задача')
     await app.evaluate(({dialog},folder)=>{
       dialog.showOpenDialog=async()=>({canceled:false,filePaths:[folder]})
     },unnamed)

@@ -11,7 +11,7 @@ async function test(){
   await makeArchive(file)
   const {app,page,close,errors}=await launch()
   const at=id=>page.locator('#'+id)
-  const click=async id=>{await at(id).click();await page.locator('#open:enabled').waitFor()}
+  const click=async id=>{await at(id).click();await page.locator('#tasks:enabled').waitFor()}
   const text=at('text')
   try {
     await app.evaluate(({dialog},{dir,out,bytes})=>{
@@ -42,8 +42,7 @@ async function test(){
     assert.match(await app.evaluate(()=>globalThis.prompts.pop().detail),/Черновики/)
     await click('tasks')
     await click('chooseFolder')
-    await click('dismiss')
-    await click('cloud')
+    await click('transfer')
     await at('problemId').fill('123')
     await at('key').fill('fake')
     await at('secret').fill('secret')
@@ -58,6 +57,11 @@ async function test(){
     await click('dismiss')
     await text.fill('Вторая правка')
     await click('save')
+    await click('tasks')
+    assert.match(await at('transfer').innerText(),/отправить/i)
+    await click('transfer')
+    await at('reviewPush').waitFor()
+    await click('dismiss')
     await click('cloud')
     await click('download')
     assert.equal(await text.inputValue(),'Вторая правка')
@@ -92,7 +96,9 @@ async function test(){
     await click('save')
     assert.equal(await fs.readFile(path.join(dir,'Новая/statement/ru/legend.tex'),'utf8'),'Из редактора')
     await app.evaluate(({dialog},file)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]})},file)
+    await click('tasks')
     await click('zip')
+    await click('tasks')
     await click('zip')
     for(const folder of ['Кириллица и ZIP','Кириллица и ZIP-2'])
       assert.equal((await fs.stat(path.join(dir,folder,'problem.json'))).isFile(),true)

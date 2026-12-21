@@ -31,8 +31,6 @@
     <div class="brand"><img src="polydesk.png" width="38" height="38" alt=""><span>Poly<span class="suffix">Desk</span></span></div>
     <button id="tasks"><svg><use href="#folder"/></svg>Задачи</button>
     <button id="new"><svg><use href="#plus"/></svg>Создать задачу</button>
-    <button id="open"><svg><use href="#folder"/></svg>Открыть папку</button>
-    <button id="zip"><svg><use href="#archiveIcon"/></svg>Импорт ZIP</button>
     <button id="export" title="Экспорт исходников задачи"><svg><use href="#archiveIcon"/></svg>Экспорт ZIP</button>
     <button id="copy"><svg><use href="#copyIcon"/></svg>Сохранить копию</button>
     <hr>
@@ -43,12 +41,11 @@
     <button id="tests"><svg><use href="#code"/></svg>Тесты</button>
     <button id="history"><svg><use href="#historyIcon"/></svg>История</button>
     <button id="disk"><svg><use href="#mergeIcon"/></svg>Сравнить с диском</button>
-    <button id="cloud"><svg><use href="#cloudIcon"/></svg>Polygon API</button>
     <div class="spacer"></div>
     <button id="drafts"><svg><use href="#page"/></svg>Черновики</button>
     <button id="sample"><svg><use href="#book"/></svg>Открыть образец</button>
     <hr>
-    <div class="mode"><svg><use href="#pc"/></svg>Локальный режим</div>
+    <button id="cloud"><svg><use href="#cloudIcon"/></svg>Polygon API</button>
   </aside>
   <main>
     <header>
@@ -104,7 +101,7 @@
         <label>Секрет API<input id="secret" type="password" autocomplete="off"></label>
         <label>PIN задачи<input id="pin" type="password" autocomplete="off" placeholder="Если требуется"></label>
         <div class="keyActions">
-          <button id="remember">Запомнить ключ</button>
+          <button id="remember">Запомнить доступ</button>
           <button id="forget">Забыть ключ</button>
         </div>
         <p>Синхронизируются название, четыре раздела русского условия и лимиты. Примеры, тесты, решения и другие языки остаются без изменений. Чтение через API может создать вашу рабочую копию на сайте.</p>
@@ -114,10 +111,13 @@
       <div id="problemError" role="alert"></div>
     </div>
     <div class="actions">
+      <button id="open"><svg><use href="#folder"/></svg>Открыть папку</button>
+      <button id="zip"><svg><use href="#archiveIcon"/></svg>Импорт ZIP</button>
+      <button id="transfer" class="primary">Импорт из Polygon</button>
       <button id="chooseFolder">Выбрать рабочую папку</button>
       <button id="stash">Сохранить черновик задачи</button>
       <button id="package">ZIP с тестами</button>
-      <button id="download">Скачать условие и лимиты</button>
+      <button id="download">Импорт по ID</button>
       <button id="polygon" class="primary">Сравнить с Polygon</button>
       <button id="back">← К сравнению</button>
       <button id="reviewPull">Проверить Pull</button>

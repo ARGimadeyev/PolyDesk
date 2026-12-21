@@ -6,10 +6,10 @@ const {launch}=require('./launch.cjs')
 const {readArchive}=require('../dist/archive')
 async function test(){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'PolyDesk перевод '))
-  const out=path.join(dir,'задача.zip')
-  const {app,page,close,errors}=await launch()
+  const {app,page,close,errors,tasks}=await launch()
+  const out=path.join(tasks,'Сумма.zip')
   const at=id=>page.locator('#'+id)
-  const click=async id=>{await at(id).click();await at('open:enabled').waitFor()}
+  const click=async id=>{await at(id).click();await at('tasks:enabled').waitFor()}
   try {
     await app.evaluate(({dialog},{dir,out})=>{
       dialog.showOpenDialog=async()=>({canceled:false,filePaths:[dir]})
@@ -31,7 +31,7 @@ async function test(){
     await at('text').fill('Proof')
     await click('save')
     assert.equal(await at('language').inputValue(),'english')
-    assert.equal(await fs.readFile(path.join(dir,'statement/en/tutorial.tex'),'utf8'),'Proof')
+    assert.equal(await fs.readFile(path.join(tasks,'Сумма/statement/en/tutorial.tex'),'utf8'),'Proof')
     await at('text').fill('Changed proof')
     await click('save')
     await click('history')
@@ -42,6 +42,8 @@ async function test(){
     await click('tutorial')
     assert.equal(await at('text').inputValue(),'Proof')
     await click('export')
+    await click('export')
+    assert.ok((await fs.stat(path.join(tasks,'Сумма-2.zip'))).size>0)
     const {data}=await readArchive(out)
     assert.equal(data.book.extra.scoring,'Баллы')
     assert.equal(data.book.translations.english.tutorial,'Proof')
