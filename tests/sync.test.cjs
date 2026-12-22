@@ -309,3 +309,82 @@ test('соседние замены без сдвига не расширяют 
   const adjacent=mergeFields(base,{...base,legend:'A\ntwo\nthree\n'},{...base,legend:'one\nB\nthree\n'})
   assert.equal(resolveFields(adjacent,{}).legend,'A\nB\nthree\n')
 })
+
+const {commitWorkingCopy}=require('../dist/polygon')
+const draft={id:123,name:'demo',owner:'teacher',access:'WRITE',revision:3,working:3,modified:true,data:base}
+const committed={...draft,working:4,revision:4,modified:false}
+const success={committed:true,conflictOccurred:false}
+test('коммит без рассылки проверяет рабочую копию и новую ревизию',async()=>{
+  let state=draft
+  const calls=[]
+  const api={read:async()=>state,call:async(method,params)=>{
+    calls.push([method,params])
+    state=committed
+    return success
+  }}
+  assert.deepEqual(await commitWorkingCopy(api,draft),committed)
+  assert.deepEqual(calls,[['problem.commitChanges',{problemId:'123',minorChanges:'true'}]])
+})
+test('коммит запрещён без изменений, при чужих правках, старой ревизии или без прав',async()=>{
+  let calls=0
+  for(const diff of [{modified:false},{access:'READ'},{working:2},{working:0},{modified:undefined}]){
+    const state={...draft,...diff}
+    await assert.rejects(commitWorkingCopy({read:async()=>state,call:async()=>calls++},state))
+  }
+  for(const diff of [{id:124},{revision:4},{data:{...base,input:'новый ввод'}},{access:'READ'}]){
+    await assert.rejects(commitWorkingCopy({read:async()=>({...draft,...diff}),call:async()=>calls++},draft))
+  }
+  assert.equal(calls,0)
+})
+test('нет ложного успеха и повтора при конфликте, пустом ответе, таймауте или несовпадении после коммита',async()=>{
+  for(const [result,after] of [[{committed:false,conflictOccurred:false},committed],
+    [{...success,conflictOccurred:true},committed],[{},committed],[null,committed],
+    ['timeout',committed],[success,draft],[success,{...committed,modified:true}],
+    [success,{...committed,data:{...base,title:'другое'}}],[success,null]]){
+    let calls=0
+    const api={read:async()=>{
+      if(!calls) return draft
+      if(!after) throw Error('offline')
+      return after
+    },call:async()=>{calls++;if(result==='timeout') throw Error('timeout');return result}}
+    await assert.rejects(commitWorkingCopy(api,draft),/ревизи|коммит|конфликт/i)
+    assert.equal(calls,1)
+  }
+})
+test('первая ревизия r0 сохраняется в базе, пропущенная рабочая ревизия блокирует запись',async t=>{
+  const {syncStatus,pushBlock}=require('../dist/polygon')
+  const store=new Storage(await temp(t))
+  await store.bind('project','id',base,0)
+  const common=await store.common('project','id')
+  assert.equal(common.revision,0)
+  const initial={...draft,working:0,revision:0}
+  assert.equal(syncStatus(common,{...base,title:'новое'},initial).push,true)
+  const api=new Polygon({id:'123',key:'test',secret:'test'})
+  api.call=async method=>({
+    'problems.list':[{id:123,revision:0,modified:true,accessType:'OWNER'}],
+    'problem.info':{timeLimit:1000,memoryLimit:256},
+    'problem.statements':{russian:{name:'Название',legend:'Текст',input:'A',output:'B'}}
+  })[method]
+  assert.match(pushBlock(await api.read()),/неизвестна/i)
+})
+test('подпись multipart содержит исходные байты PNG между checkExisting и name',async t=>{
+  const png=await fs.readFile('src/polydesk.png')
+  const api=new Polygon({id:'123',key:'key',secret:'secret'})
+  t.mock.method(global,'fetch',async(url,{body})=>{
+    const sig=body.get('apiSig'),prefix=sig.slice(0,6)
+    const expected=require('node:crypto').createHash('sha512')
+      .update(prefix+'/problem.saveStatementResource?apiKey=key&checkExisting=true&file=')
+      .update(png).update('&name=photo.png&problemId=123&time='+body.get('time')+'#secret').digest('hex')
+    assert.deepEqual(Buffer.from(await body.get('file').arrayBuffer()),png)
+    assert.equal(sig,prefix+expected)
+    return Response.json({status:'OK'})
+  })
+  await api.addImage('photo.png',png)
+})
+test('ограничение частоты Polygon без JSON не приводит к повторной записи',async t=>{
+  let requests=0
+  t.mock.method(global,'fetch',async()=>{requests++;return new Response('Slow down',{status:429})})
+  const api=new Polygon({id:'123',key:'key',secret:'secret'})
+  await assert.rejects(api.call('problem.saveStatement',{problemId:'123',lang:'russian',legend:'Тест'}),/429.*запрос/i)
+  assert.equal(requests,1)
+})

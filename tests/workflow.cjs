@@ -162,6 +162,7 @@ async function test(){
     await page.locator('#mine input[value=memoryLimitMb]').uncheck()
     await button('reviewPush')
     await page.locator('#push:visible').waitFor()
+    assert.equal(await page.locator('#pushCommit').isVisible(),false,'В рабочей копии уже есть правки')
     assert.equal(await page.locator('#impactServer .minus').count(),0)
     assert.equal(await page.locator('#impactServer .plus').innerText(),'+ Поменяли')
     assert.doesNotMatch(await page.locator('#impactServer').innerText(),/Новое на сайте/)

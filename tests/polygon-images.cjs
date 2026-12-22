@@ -19,6 +19,8 @@ async function test(){
       const resource=new Map([['diagram.png',bytes]])
       const russian={name:'Рисунок',legend:'Найдите число кубиков на рисунке.\n\\includegraphics[width=2cm]{diagram.png}',input:'Одно число.',output:'Выведите ответ.'}
       globalThis.events=[]
+      globalThis.revision=3
+      globalThis.modified=false
       globalThis.remote=russian
       dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]})
       dialog.showMessageBoxSync=()=>1
@@ -27,7 +29,7 @@ async function test(){
         const name=body.get('name')
         const ok=result=>Response.json({status:'OK',result})
         switch(method){
-          case 'problems.list':return ok([{id:123,name:'cubes',owner:'demo',revision:3,workingCopyRevision:3,accessType:'WRITE',modified:events.length>0}])
+          case 'problems.list':return ok([{id:123,name:'cubes',owner:'demo',revision,workingCopyRevision:revision,accessType:'WRITE',modified}])
           case 'problem.files':return ok({resourceFiles:[{name:'statements.ftl'}]})
           case 'problem.viewFile':
             if(name!=='statements.ftl'||body.get('type')!=='resource') throw Error('template')
@@ -42,14 +44,22 @@ async function test(){
             const data=Buffer.from(await upload.arrayBuffer())
             if(!data.equals(bytes)) throw Error('wrong bytes')
             events.push(name)
+            globalThis.modified=true
             resource.set(name,data)
             return ok(null)
           }
           case 'problem.saveStatement':
             if(body.has('input')||body.has('output')||body.get('lang')!=='russian') throw Error('unexpected fields')
             events.push('legend')
+            globalThis.modified=true
             russian.legend=body.get('legend')
             return ok(null)
+          case 'problem.commitChanges':
+            if(globalThis.beforeCommit) await globalThis.beforeCommit()
+            events.push([method,body.get('problemId'),body.get('minorChanges'),body.has('message')])
+            globalThis.revision++
+            globalThis.modified=false
+            return ok({committed:true,conflictOccurred:false})
           default:throw Error(method)
         }
       }
@@ -85,7 +95,7 @@ async function test(){
     await shot('center')
     await click('makeImage')
     const code=await at('text').inputValue()
-    assert.match(code,/\\begin\{center\}\n\\includegraphics\[width=4cm,keepaspectratio\]\{img-[a-f0-9]+\.png\}\n\\end\{center\}/)
+    assert.match(code,/\\begin\{center\}\n\\includegraphics\[width=4cm\]\{img-[a-f0-9]+\.png\}\n\\end\{center\}/)
     const name=code.match(/\{(img-.+\.png)\}/)[1]
     await click('save')
     assert.deepEqual((await openProject(root)).data.book.packages,['booktabs','mathtools'])
@@ -97,11 +107,55 @@ async function test(){
     await click('transfer')
     await click('reviewPush')
     assert.match(await at('impact').innerText(),/Изображения.*img-/)
+    assert.ok(await at('pushCommit').isVisible())
     await shot('push')
     await click('push')
     assert.deepEqual(await app.evaluate(()=>globalThis.events),[name,'legend'])
     assert.equal(await app.evaluate(()=>globalThis.remote.legend),code)
     assert.match(await at('alert').innerText(),/черновик/i)
+    await click('tasks')
+    await click('transfer')
+    assert.equal(await at('reviewPush').isVisible(),false)
+    await app.evaluate(({dialog})=>{dialog.showMessageBoxSync=(_win,options)=>{globalThis.confirmation=options;return 0}})
+    await click('commit')
+    const confirmation=await app.evaluate(()=>globalThis.confirmation)
+    assert.match(confirmation.detail,/demo\/cubes.*#123/)
+    assert.match(confirmation.detail,/вс[юяе].*рабоч/i)
+    assert.match(confirmation.detail,/без.*уведомлен/i)
+    assert.equal(confirmation.defaultId,0)
+    assert.deepEqual(await app.evaluate(()=>globalThis.events),[name,'legend'])
+    await app.evaluate(({dialog})=>{dialog.showMessageBoxSync=()=>1})
+    await click('commit')
+    const commit=['problem.commitChanges','123','true',false]
+    assert.deepEqual(await app.evaluate(()=>globalThis.events),[name,'legend',commit])
+    assert.match(await at('alert').innerText(),/r4/)
+    await at('text').fill('Новая версия')
+    await click('tasks')
+    await click('transfer')
+    assert.equal(await at('commit').isVisible(),false)
+    await click('reviewPush')
+    await click('pushCommit')
+    assert.deepEqual(await app.evaluate(()=>globalThis.events),[name,'legend',commit,'legend',commit])
+    assert.match(await at('alert').innerText(),/r5/)
+    await click('tasks')
+    await click('transfer')
+    assert.match(await at('details').innerText(),/Общая ревизия r5/)
+    for(const id of ['commit','reviewPull','reviewPush']) assert.equal(await at(id).isVisible(),false)
+    await click('dismiss')
+    await at('text').fill('Изменение перед коммитом')
+    await click('tasks')
+    await click('transfer')
+    await click('reviewPush')
+    const legend=path.join(root,'statement/ru/legend.tex')
+    await app.evaluate((_,file)=>{
+      globalThis.beforeCommit=()=>process.getBuiltinModule('fs/promises').writeFile(file,'Правка из IDE')
+    },legend)
+    await click('pushCommit')
+    assert.match(await at('problemError').innerText(),/r6.*локальное сохранение/i)
+    assert.equal(await fs.readFile(legend,'utf8'),'Правка из IDE')
+    await click('dismiss')
+    await click('new')
+    assert.ok(await at('alert').isHidden())
     assert.deepEqual(errors,[])
     console.log('OK: Polygon images, repair, PDF, centered upload and selective verified Push (mock API)')
   }catch(e){console.error(await at('problemError').textContent(),await at('alert').textContent());throw e}
