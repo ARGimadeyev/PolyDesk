@@ -222,7 +222,7 @@ function request(action:string,version?:string):RequestData {
   const selected=action==='reviewPush'?Array.from(details.querySelectorAll<HTMLInputElement>('#mine input:checked'),
     el=>el.value as keyof EditorFields):undefined
   const translated=action==='reviewPush'?Array.from(details.querySelectorAll<HTMLInputElement>('#languageMine input:checked'),el=>el.value):undefined
-  return {draft:draft(),version,choices,selected,translated,auth}
+  return {draft:draft(),version,choices,selected,translated,auth,withTests:action==='download'&&field('withTests').checked}
 }
 async function run(action:string,version?:string) {
   if(pending || (action==='save'&&field('save').disabled)) return
@@ -259,6 +259,7 @@ async function run(action:string,version?:string) {
       field('key').value=field('secret').value=''
     if(reply.kind==='access'){
       if(action==='cloud'||action==='transfer') field('problemId').value=version==='another'?'':reply.id??''
+      if(action==='cloud'||action==='transfer') field('withTests').checked=false
       if(action==='forget') field('pin').value=''
       cloud(reply)
       return

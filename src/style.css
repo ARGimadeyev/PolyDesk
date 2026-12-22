@@ -175,3 +175,5 @@ footer { padding:7px 14px; gap:10px }
   #editor { min-height:150px }
   .compact { gap:9px; padding:15px }
 }
+#auth .importTests { display:flex; gap:9px; margin-top:16px }
+#auth #withTests { flex:none; width:17px; height:17px; appearance:auto; padding:0; accent-color:var(--accent) }

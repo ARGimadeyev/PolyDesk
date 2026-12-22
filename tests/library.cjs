@@ -113,6 +113,29 @@ async function test(){
       assert.equal((await fs.stat(path.join(dir,folder,'problem.json'))).isFile(),true)
     await click('tasks')
     assert.equal(await page.locator('#details .task').count(),5)
+    await click('dismiss')
+    await click('new')
+    await click('tasks')
+    await click('transfer')
+    await at('problemId').fill('125')
+    page.setDefaultTimeout(14000)
+    await at('withTests').check()
+    await click('download')
+    assert.match(await at('problemError').innerText(),/ревизи/i)
+    await app.evaluate(()=>{
+      const previous=globalThis.fetch
+      globalThis.fetch=(url,options)=>url.endsWith('problems.list')?
+        Response.json({status:'OK',result:[{id:125,name:'same',owner:'me',revision:7,workingCopyRevision:7,modified:false,accessType:'WRITE'}]}):
+        previous(url,options)
+    })
+    await click('download')
+    assert.equal(await text.inputValue(),'Текст 125')
+    assert.equal(await fs.readFile(path.join(dir,'polygon-125/tests/01'),'utf8'),'1 2\n')
+    assert.equal(await at('count').innerText(),'1')
+    await click('tests')
+    await page.locator('.testText').first().waitFor()
+    assert.equal(await page.locator('.testText').first().textContent(),'1 2\n')
+    await click('dismiss')
     assert.deepEqual(errors,[])
     console.log('OK: drafts, library, ZIP with tests, repeated download, switching isolated tasks')
   } finally {await close();await fs.rm(dir,{recursive:true,force:true})}
