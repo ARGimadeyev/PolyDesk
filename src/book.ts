@@ -1,17 +1,19 @@
+import {checkPackages} from './texPackages'
 import type {Problem,Fields} from './model'
 
 export const basic=['legend','input','output','notes'] as const
 export const optional=['scoring','interaction','tutorial'] as const
 export type Extra=Partial<Record<typeof optional[number],string>>
 export type Translation=Pick<Fields,'title'|typeof basic[number]> & Extra
-export type Book={primary:string;extra:Extra;translations:Record<string,Translation>}
-export type Layout={primary:string;languages:Record<string,string[]>}
+export type Book={primary:string;packages?:string[];extra:Extra;translations:Record<string,Translation>}
+export type Layout={primary:string;packages?:string[];languages:Record<string,string[]>}
 export function languageDir(lang:string){
   if(!/^[a-z][a-z0-9_-]{1,39}$/.test(lang)||/^(ru|en|resources|con|aux|nul|prn|com\d|lpt\d|constructor)$/.test(lang))
     throw Error('Недопустимый язык условия: '+lang)
   return 'statement/'+(lang==='russian'?'ru':lang==='english'?'en':lang)
 }
 export function validateBook(b:Book){
+  checkPackages(b.packages)
   languageDir(b.primary)
   const list=Object.entries(b.translations)
   if(list.length>63||Object.hasOwn(b.translations,b.primary)) throw Error('Проверьте список языков.')
@@ -29,12 +31,13 @@ export function layout(book?:Book):Layout|undefined {
   const languages:Record<string,string[]>={}
   for(const [lang,t] of Object.entries({[book.primary]:book.extra,...book.translations}))
     languages[lang]=optional.filter(k=>t[k]!==undefined)
-  return {primary:book.primary,languages}
+  return {primary:book.primary,languages,...(book.packages?.length&&{packages:book.packages})}
 }
 export function bookTemplate(description:Layout):Book {
   const {primary,languages}=description
   if(!Object.hasOwn(languages,primary)||Object.keys(languages).length>64) throw Error('Проверьте языки проекта.')
   const book:Book={primary,extra:{},translations:{}}
+  if(description.packages!==undefined) book.packages=description.packages
   for(const [lang,names] of Object.entries(languages)){
     languageDir(lang)
     if(!Array.isArray(names)||names.some(k=>!optional.some(x=>x===k))) throw Error('Неизвестный раздел условия.')

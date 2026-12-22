@@ -6,6 +6,7 @@ import {promisify} from 'node:util'
 import {checkExamples,checkFields,fields,type Problem} from './model'
 import {scanImages,readResources} from './resources'
 import {primaryText} from './book'
+import {withPackages} from './texPackages'
 import {hash} from './versions'
 
 const template=join(__dirname,'../src/polygon-template')
@@ -14,7 +15,7 @@ const run=promisify(execFile)
 const sample=(i:number)=>'example.'+String(i+1).padStart(2,'0')
 
 export function previewKey(p:Problem) {
-  return hash(JSON.stringify([fields(p),p.examples.map(e=>[e.input,e.output]),p.printSections,p.book?.primary??'russian',primaryText(p).scoring,primaryText(p).interaction,p.tutorialPreview?primaryText(p).tutorial:null]))
+  return hash(JSON.stringify([fields(p),p.book?.packages,p.examples.map(e=>[e.input,e.output]),p.printSections,p.book?.primary??'russian',primaryText(p).scoring,primaryText(p).interaction,p.tutorialPreview?primaryText(p).tutorial:null]))
 }
 
 // Russian, standalone branch of Polygon's files/problem.tex (see problem.tex.ftl).
@@ -76,6 +77,10 @@ export async function renderPdf(p:Problem,root?:string) {
     }
     await fs.cp(join(template,'fonts'),cwd,{recursive:true})
     for(const name of ['olymp.sty','statement.tex']) await fs.copyFile(join(template,name),join(cwd,name))
+    if(p.book?.packages?.length){
+      const path=join(cwd,'statement.tex')
+      await fs.writeFile(path,withPackages(await fs.readFile(path,'utf8'),p.book.packages))
+    }
     if(p.book?.primary==='english'){
       const path=join(cwd,'statement.tex')
       await fs.writeFile(path,(await fs.readFile(path,'utf8')).replace('[english, russian]','[russian, english]').replace('[russian]{olymp}','{olymp}'))
@@ -107,6 +112,8 @@ export async function renderPdf(p:Problem,root?:string) {
           i--
           continue
         }
+        const missing=err.stdout?.match(/File .([A-Za-z0-9-]+)\.sty. not found/)?.[1]
+        if(missing) throw Error('В TeX Live не найден пакет '+missing+' ('+missing+'.sty). Установите его или проверьте список «Пакеты LaTeX».')
         const reason=err.stdout?.match(/(?:^|\n)(?:.*\.tex:\d+:|! ).*(?:\n.*){0,2}/)?.[0].trim()
         throw Error('Не удалось собрать PDF. '+(reason||'Проверьте установку TeX Live и исходный текст.'))
       }

@@ -33,6 +33,38 @@ function setupInserts(){
   }
   byId('confirmRemove').onclick=()=>{remove.close();removeSection()}
   byId('cancelRemove').onclick=()=>remove.close()
+  const packages=byId('packagesDialog') as HTMLDialogElement
+  const list=byId('packageList')
+  byId('texPackages').onclick=async()=>{
+    menu.hidePopover()
+    if(pending||readOnly) return
+    const reply=await window.desk.run('texPackages',{draft:draft()})
+    if(reply?.kind!=='texPackages') return
+    const current=texts.book?.packages??[]
+    list.replaceChildren()
+    for(const name of new Set([...current,...reply.names])){
+      const label=add(list,'label','')
+      const box=add(label,'input','')
+      box.type='checkbox'
+      box.value=name
+      box.checked=current.includes(name)
+      label.append(name)
+      if(!reply.names.includes(name)){
+        label.className='unsupported'
+        label.append(' — не поддерживается')
+      }
+    }
+    packages.showModal()
+  }
+  byId('cancelPackages').onclick=()=>packages.close()
+  byId('applyPackages').onclick=()=>{
+    const names=Array.from(list.querySelectorAll<HTMLInputElement>('input:checked'),el=>el.value)
+    if(names.length) ensureBook().packages=names
+    else if(texts.book) delete texts.book.packages
+    packages.close()
+    edited()
+    textArea.focus()
+  }
   byId('image').onclick=async()=>{
     menu.hidePopover()
     if(pending||readOnly) return

@@ -4,6 +4,8 @@
 
 ## Границы текущего редактора
 
+[texPackages.ts](../src/texPackages.ts) извлекает имена из преамбулы statements.ftl и добавляет поддерживаемые пакеты перед началом документа. При первом импорте по ID шаблон поступает из ресурсов Files или из пакета с тестами. Список хранится в book.packages и layout.packages, входит в локальную историю, сравнение и ключ PDF. Запись условий через API шаблон не меняет. Проверки в [pdf.test.cjs](../tests/pdf.test.cjs) и [polygon-images.cjs](../tests/polygon-images.cjs).
+
 Формат 1 остаётся доступен. [book.ts](../src/book.ts) описывает языки и дополнительные разделы формата 2. [archive.ts](../src/archive.ts) читает их из ZIP и экспортирует архив исходников. Цикл проверяет [languages.test.cjs](../tests/languages.test.cjs). [resources.ts](../src/resources.ts) проверяет имена и содержимое PNG/JPEG. [inserts.ts](../src/inserts.ts) управляет удалением разделов и вставкой изображений. При сборке PDF в рабочую папку передаются только явно указанные ресурсы. [imageSync.ts](../src/imageSync.ts) собирает ссылки, проверяет файлы перед Push и получает недостающие ресурсы при повторном импорте. [polygon.ts](../src/polygon.ts) читает двоичные ответы с ограничением размера. Проверки в [insert.cjs](../tests/insert.cjs) и [polygon-images.cjs](../tests/polygon-images.cjs).
 
 [Сравнение с Polygon](polygon-coverage.md) описывает точки импорта и экспорта. [Меню вставки](insert-menu.md) и [образец таблицы](examples/scoring.tex) описывают вставку изображений и будущую генерацию таблиц по группам.

@@ -1,3 +1,4 @@
+import {templatePackages,withPackages} from './texPackages'
 import {openPromise} from 'yauzl'
 import {checkImage,imageName,readResources,type Resources} from './resources'
 import {join} from 'node:path'
@@ -50,7 +51,7 @@ export async function readArchive(path:string) {
         resources.set(image,bytes)
         continue
       }
-      if(original ? pdf || entry.uncompressedSize>16*1024**2 : !pick.test(name)) continue
+      if(original ? pdf || entry.uncompressedSize>16*1024**2 : name!=='files/statements.ftl'&&!pick.test(name)) continue
       total+=entry.uncompressedSize
       if(files.has(name) || files.size>=1000 || total>32*1024**2 || entry.uncompressedSize>16*1024**2)
         throw Error('Повторяющийся или слишком большой файл условия в ZIP.')
@@ -81,7 +82,7 @@ export async function readArchive(path:string) {
     tests.judging=new XMLSerializer().serializeToString(judging)
   const sets=Array.from(root.getElementsByTagName('judging')[0]?.getElementsByTagName('testset')??[])
   const suite=sets.find(x=>x.getAttribute('name')==='tests')??sets[0]
-  const languages=[...new Set([...files.keys()].filter(k=>k.includes('/')).map(k=>k.split('/')[1]))]
+  const languages=[...new Set([...files.keys()].filter(k=>k.includes('/')&&!k.startsWith('files/')).map(k=>k.split('/')[1]))]
   const primary=root.getAttribute('polydesk-primary')||(languages.includes('russian')?'russian':languages[0])
   if(!languages.includes(primary)) throw Error('В пакете не найден исходный текст условия.')
   const properties=(lang:string)=>JSON.parse(files.get('statements/'+lang+'/problem-properties.json')||'{}')
@@ -114,8 +115,9 @@ export async function readArchive(path:string) {
     memoryLimitMb:Number(suite?.getElementsByTagName('memory-limit')[0]?.textContent??prop.memoryLimit)/1048576,
     legend,input,output,notes,examples
   }
-  if(primary!=='russian'||languages.length>1||Object.keys(extra).length) {
-    data.book={primary,extra,translations}
+  const packages=templatePackages(files.get('files/statements.ftl')??'')
+  if(primary!=='russian'||languages.length>1||Object.keys(extra).length||packages.length) {
+    data.book={primary,extra,translations,...(packages.length&&{packages})}
     validateBook(data.book)
   }
   const printSections={inputFile:prop.inputFile||'stdin',outputFile:prop.outputFile||'stdout',
@@ -134,6 +136,10 @@ export async function exportArchive(project:Project,destination:string){
   const {ZipFile}=require('yazl')
   const zip=new ZipFile()
   const add=(name:string,text:string)=>zip.addBuffer(Buffer.from(text),name)
+  if(p.book?.packages?.length){
+    const template=await fs.readFile(join(__dirname,'../src/polygon-template/statements.ftl'),'utf8')
+    add('files/statements.ftl',withPackages(template,p.book.packages))
+  }
   const memory=p.memoryLimitMb*1048576
   for(const [name,bytes] of await readResources(project.root)) zip.addBuffer(bytes,'statement/resources/'+name)
   const tests=await testExport(project.root,p.timeLimitMs,memory)
