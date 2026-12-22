@@ -4,6 +4,16 @@ import {createHash} from 'node:crypto'
 
 export type Resources=Map<string,Buffer>
 export const imageName=/^(?!con\.|prn\.|aux\.|nul\.|com\d\.|lpt\d\.)[a-zA-Z0-9][a-zA-Z0-9_-]{0,90}\.(?:png|jpe?g)$/i
+// File names are shared by PDF, archive and API. Never interpret TeX as a path.
+export function scanImages(text:string,names:Set<string>){
+  return text.replace(/\\includegraphics\s*(?:\[([^\[\]{}]*)\]\s*)?\{([^{}]+)\}/g,(all,opts:string|undefined,name:string)=>{
+    if(!imageName.test(name)) return all
+    names.add(name)
+    if(opts?.split(',').some(opt=>!/^(?:keepaspectratio|(?:width|height)=(?:\d+(?:\.\d+)?(?:mm|cm|pt)|\d*\.?\d+\\(?:textwidth|linewidth))|scale=\d*\.?\d+|bb=-?\d+(?:\.\d+)?(?:\s+-?\d+(?:\.\d+)?){3})$/.test(opt.trim()))) return all
+    return ''
+  })
+}
+
 export function checkImage(bytes:Buffer){
   if(bytes.length>16*1024**2) throw Error('Размер изображения превышает 16 МиБ.')
   if(bytes.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))) return 'png'
@@ -34,7 +44,9 @@ export async function readResources(root:string,names?:Set<string>){
   let size=0
   for(const name of names??await fs.readdir(dir)){
     if(!imageName.test(name)) continue
-    const {bytes}=await readImage(join(dir,name))
+    const image=await readImage(join(dir,name)).catch(e=>{if(e.code!=='ENOENT') throw e})
+    if(!image) continue
+    const {bytes}=image
     size+=bytes.length
     if(size>64*1024**2||images.size>=250) throw Error('Общий лимит ресурсов — 250 файлов, 64 МиБ.')
     images.set(name,bytes)

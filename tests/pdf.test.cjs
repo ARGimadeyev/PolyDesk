@@ -48,3 +48,37 @@ test('Пересборка реального архива после сохра
     }
   }
 })
+
+test('Фото из Polygon с bb и scale попадает в PDF из ZIP',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'pd-photo-'))
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}))
+  const zip=path.join(dir,'source.zip')
+  const png=await fs.readFile('src/polydesk.png')
+  const legend='Фото\n\\begin{center}\n\\includegraphics[bb=-550 0 100 650,scale=0.25,width=6cm,width=6cm]{distance3.png}\n\\end{center}'
+  await require('./archive.cjs').makeArchive(zip,undefined,{
+    'statement-sections/russian/legend.tex':legend,
+    'statements/russian/distance3.png':png,'statements/.resources/distance3.png':png
+  })
+  const {data,resources}=await readArchive(zip)
+  assert.equal(resources.size,1)
+  assert.ok(resources.get('distance3.png').equals(png))
+  const project=await createProject(path.join(dir,'task'),data,undefined,undefined,resources)
+  const pdf=await renderPdf(project.data,project.root)
+  assert.ok(pdf.includes(Buffer.from('/Subtype /Image')))
+  await assert.rejects(renderPdf({...p,legend:'\\includegraphics{missing.png}'},project.root),/missing\.png/)
+})
+
+test('Push не затирает одноимённое фото и проверяет локальную версию до отправки',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'pd-images-'))
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}))
+  const {pushImages}=require('../dist/imageSync')
+  const png=await fs.readFile('src/polydesk.png')
+  const images=new Map([['a.png',png],['b.png',png]])
+  const project=await createProject(dir,p,undefined,undefined,images)
+  let writes=0
+  const api={imageNames:async()=>new Set(['b.png']),image:async()=>Buffer.from('other'),addImage:async()=>writes++}
+  await assert.rejects(pushImages(api,{},project.root,images),/другое изображение/)
+  await fs.unlink(path.join(dir,'statement/resources/a.png'))
+  await assert.rejects(pushImages(api,{},project.root,images),/изменился после сравнения/)
+  assert.equal(writes,0)
+})

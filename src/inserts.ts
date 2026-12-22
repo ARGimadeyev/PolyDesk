@@ -45,6 +45,7 @@ function setupInserts(){
     field('imageWidth').value='6'
     field('imageHeight').value=''
     field('keepRatio').checked=true
+    field('centerImage').checked=false
     photo.showModal()
   }
   byId('cancelImage').onclick=()=>photo.close()
@@ -63,6 +64,7 @@ function setupInserts(){
     if(reply?.kind==='error') return notice(reply.error)
     if(reply?.kind!=='attached') return
     textArea.setSelectionRange(start,end)
-    insertCode('\\includegraphics['+opts.join(',')+']{'+reply.name+'}')
+    const code='\\includegraphics['+opts.join(',')+']{'+reply.name+'}'
+    insertCode(field('centerImage').checked?'\n\\begin{center}\n'+code+'\n\\end{center}\n':code)
   }
 }

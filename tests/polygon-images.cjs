@@ -1,0 +1,98 @@
+const assert=require('node:assert/strict')
+const fs=require('node:fs/promises')
+const path=require('node:path')
+const {launch}=require('./launch.cjs')
+const {openProject}=require('../dist/project')
+const {renderPdf}=require('../dist/pdf')
+async function test(){
+  const {app,page,close,tasks,errors}=await launch()
+  page.setDefaultTimeout(18000)
+  const at=id=>page.locator('#'+id)
+  const click=async id=>{await at(id).click();await at('tasks:enabled').waitFor()}
+  const shot=async name=>{if(process.env.PHOTO_DEMO) await page.screenshot({path:path.join(process.env.PHOTO_DEMO,name+'.png')})}
+  const png=await fs.readFile('src/polydesk.png')
+  const root=path.join(tasks,'polygon-123')
+  const dir=path.join(root,'statement/resources')
+  try {
+    await app.evaluate(({dialog},{image,file})=>{
+      const bytes=Buffer.from(image,'base64')
+      const resource=new Map([['diagram.png',bytes]])
+      const russian={name:'Рисунок',legend:'Найдите число кубиков на рисунке.\n\\includegraphics[width=2cm]{diagram.png}',input:'Одно число.',output:'Выведите ответ.'}
+      globalThis.events=[]
+      globalThis.remote=russian
+      dialog.showOpenDialog=async()=>({canceled:false,filePaths:[file]})
+      dialog.showMessageBoxSync=()=>1
+      globalThis.fetch=async (url,{body})=>{
+        const method=url.split('/').pop()
+        const name=body.get('name')
+        const ok=result=>Response.json({status:'OK',result})
+        switch(method){
+          case 'problems.list':return ok([{id:123,name:'cubes',owner:'demo',revision:3,workingCopyRevision:3,accessType:'WRITE',modified:events.length>0}])
+          case 'problem.info':return ok({timeLimit:1000,memoryLimit:128})
+          case 'problem.statements':return ok({russian})
+          case 'problem.statementResources':return ok([...resource.keys()].map(name=>({name})))
+          case 'problem.viewStatementResource':return resource.has(name)?new Response(resource.get(name)):new Response(null,{status:404})
+          case 'problem.saveStatementResource':{
+            const upload=body.get('file')
+            if(!body.get('apiSig')||body.get('checkExisting')!=='true'||upload.name!==name||resource.has(name)) throw Error('unsafe upload')
+            const data=Buffer.from(await upload.arrayBuffer())
+            if(!data.equals(bytes)) throw Error('wrong bytes')
+            events.push(name)
+            resource.set(name,data)
+            return ok(null)
+          }
+          case 'problem.saveStatement':
+            if(body.has('input')||body.has('output')||body.get('lang')!=='russian') throw Error('unexpected fields')
+            events.push('legend')
+            russian.legend=body.get('legend')
+            return ok(null)
+          default:throw Error(method)
+        }
+      }
+    },{image:png.toString('base64'),file:path.resolve('src/polydesk.png')})
+    await click('tasks')
+    await click('transfer')
+    await at('problemId').fill('123')
+    await at('key').fill('fake')
+    await at('secret').fill('secret')
+    await click('download')
+    const diagram=path.join(dir,'diagram.png')
+    assert.deepEqual(await fs.readFile(diagram),png)
+    await fs.unlink(diagram)
+    await click('cloud')
+    await click('download')
+    assert.deepEqual(await fs.readFile(diagram),png)
+    const [view]=await Promise.all([app.waitForEvent('window',{timeout:20000}),click('preview')])
+    await view.locator('embed[type="application/pdf"]').waitFor()
+    await view.close()
+    await at('text').fill('Найдите число кубиков на рисунке.')
+    await click('inlineInsert')
+    await click('image')
+    assert.equal(await at('centerImage').isChecked(),false)
+    await at('centerImage').check()
+    await at('imageWidth').fill('4')
+    await shot('center')
+    await click('makeImage')
+    const code=await at('text').inputValue()
+    assert.match(code,/\\begin\{center\}\n\\includegraphics\[width=4cm,keepaspectratio\]\{img-[a-f0-9]+\.png\}\n\\end\{center\}/)
+    const name=code.match(/\{(img-.+\.png)\}/)[1]
+    await click('save')
+    if(process.env.PHOTO_DEMO){
+      const p=await openProject(root)
+      await fs.writeFile(path.join(process.env.PHOTO_DEMO,'preview.pdf'),await renderPdf(p.data,p.root))
+    }
+    await click('tasks')
+    await click('transfer')
+    await click('reviewPush')
+    assert.match(await at('impact').innerText(),/Изображения.*img-/)
+    await shot('push')
+    await click('push')
+    assert.deepEqual(await app.evaluate(()=>globalThis.events),[name,'legend'])
+    assert.equal(await app.evaluate(()=>globalThis.remote.legend),code)
+    assert.match(await at('alert').innerText(),/черновик/i)
+    assert.deepEqual(errors,[])
+    console.log('OK: Polygon images, repair, PDF, centered upload and selective verified Push (mock API)')
+  }catch(e){console.error(await at('problemError').textContent(),await at('alert').textContent());throw e}
+  finally {await close()}
+}
+test().catch(error=>{console.error(error);process.exitCode=1})

@@ -1,7 +1,8 @@
 import fs = require('node:fs/promises')
 import {tmpdir} from 'node:os'
 import {join,basename} from 'node:path'
-import {readImage,saveResources,type Resources} from './resources'
+import {allImages,fetchImages,pushImages,references,repairImages} from './imageSync'
+import {readImage,readResources,saveResources,type Resources} from './resources'
 import {problemTex,previewKey,renderPdf} from './pdf'
 import {testList,testView,type TestPlan} from './testFiles'
 import {Library} from './library'
@@ -23,7 +24,7 @@ type Preview = {
   remote?:Remote
   identity?:string
   sync?:ReturnType<typeof syncStatus>
-  reviewed?:{result:Fields;target?:Fields;book?:Remote['book'];targetBook?:Remote['book']}
+  reviewed?:{images:Resources;result:Fields;target?:Fields;book?:Remote['book'];targetBook?:Remote['book']}
 }
 export type Request = {
   draft:Fields & LocalExamples
@@ -112,7 +113,7 @@ export class Workspace {
         '\nЯзыки: '+[data.book?.primary??'russian',...Object.keys(data.book?.translations??{})].join(', ')+
         '\nВходов: '+[...tests.files.keys()].filter(k=>!k.endsWith('.a')).length+' · Ответов: '+
         [...tests.files.keys()].filter(k=>k.endsWith('.a')).length+
-        '\nПеренесём тексты, лимиты, примеры и числовые пары tests/NN и NN.a. Изображений PolyDesk: '+resources.size+'. Решения и другие пути остаются в ZIP.'+'\nНовая задача в '+folder,
+        '\nПеренесём тексты, лимиты, примеры и числовые пары tests/NN и NN.a. Изображений: '+resources.size+'. Решения и другие пути остаются в ZIP.'+'\nНовая задача в '+folder,
       buttons:['Отмена','Импортировать'],cancelId:0,defaultId:1})
     if(choice!==1) return
     const project=await this.createLocal(data,undefined,tests,data.title,resources)
@@ -197,7 +198,7 @@ export class Workspace {
       throw Error('Сравнение устарело. Откройте его заново.')
     return plan
   }
-  private review(request:Request,p:Project,push:boolean) {
+  private async review(request:Request,p:Project,push:boolean) {
     const plan=this.current(request,p)
     if(!plan.remote || !plan.sync) throw Error('Сначала сравните с Polygon.')
     plan.reviewed=undefined
@@ -217,13 +218,14 @@ export class Workspace {
     const impact=effects(plan.merge,request.choices??{},plan.disk.data,primary?request.selected??[]:undefined)
     const {result,server,disk,editor}=impact
     const target=impact.target??(push?fields(plan.remote.data):undefined)
-    if(push&&[...server.map(x=>target?.[x.key]),...chosen.map(x=>x.value)].some(v=>typeof v==='string'&&/\\includegraphics\b/.test(v)))
-      throw Error('В выбранном разделе есть изображение. Сначала перенесите ресурсы и текст через ZIP. Push с изображениями пока недоступен.')
+    const names=push?references([...server.map(x=>target?.[x.key]),...chosen.map(x=>x.value)],true):new Set<string>()
+    const images=await readResources(p.root,names)
+    for(const name of names) if(!images.has(name)) throw Error('Нет изображения '+name+' в statement/resources. Повторите импорт по ID или вставьте файл заново.')
     const blocked=pushBlock(plan.remote,target)
     if(push && blocked) throw Error(blocked)
-    plan.reviewed={result,target,book,targetBook}
+    plan.reviewed={result,target,book,targetBook,images}
     const unsaved=keys.some(k=>plan.merge.local[k]!==plan.disk.data[k])
-    return {kind:'impact' as const,push,server,disk,languageServer:languageChanges(plan.remote.book,targetBook),
+    return {kind:'impact' as const,push,server,disk,images:[...images.keys()],languageServer:languageChanges(plan.remote.book,targetBook),
       languageDisk:languageChanges(plan.disk.data.book,book),editor:unsaved?editor:null}
   }
   private async apply(request:Request,p:Project,push:boolean) {
@@ -241,12 +243,14 @@ export class Workspace {
         const updated=keys.filter(k=>remote.data[k]!==target[k])
         const changes=languageChanges(remote.book,plan.reviewed?.targetBook)
         if(!updated.length&&!changes.length) throw Error('Для отправки нет изменений. Примените результат локально.')
+        const images=plan.reviewed!.images
         const labels={title:'Название',timeLimitMs:'Время',memoryLimitMb:'Память',legend:'Условие',
           input:'Ввод',output:'Вывод',notes:'Примечание'}
         const choice=dialog.showMessageBoxSync(this.win,{type:'question',
           message:'Записать изменения в черновик Polygon?',
           detail:remote.owner+'/'+remote.name+' · #'+remote.id+' · r'+remote.revision+
             '\n'+updated.map(k=>labels[k]).concat(changes.map(x=>x.id)).join(', ')+
+            (images.size?'\nИзображения: '+[...images.keys()].join(', '):'')+
             (remote.modified?'\nВ рабочей копии есть незавершённые правки.':'')+
             '\nРевизия не будет зафиксирована. Результат сохранится и в локальной папке.',
           buttons:['Отмена','Отправить в черновик'],cancelId:0,defaultId:0})
@@ -255,9 +259,16 @@ export class Workspace {
         await this.record(disk,request.draft)
         ensureDisk(disk,await openProject(disk.root))
         this.preview=undefined
-        base=await pushChanges(conn.api,remote,target,plan.reviewed?.targetBook)
+        const verified=await pushImages(conn.api,remote,p.root,images)
+        base=await pushChanges(conn.api,verified,target,plan.reviewed?.targetBook)
+        this.warning='Изменения проверены в черновике Polygon #'+remote.id+'. Новая ревизия не создана.'
       } else if(!sameRemote(remote,await conn.api.read())) {
         throw Error('В Polygon уже есть новые правки. Сравните повторно.')
+      } else {
+        const names=allImages(result,plan.reviewed?.book)
+        const incoming=allImages(remote.data,remote.book)
+        for(const name of names) if(!incoming.has(name)) names.delete(name)
+        await saveResources(p.root,await fetchImages(conn.api,names))
       }
     } else if(push) throw Error('Для отправки сначала сравните с Polygon.')
     try {
@@ -322,6 +333,7 @@ export class Workspace {
       const inputs=[...tests.files.keys()].filter(k=>!k.endsWith('.a')).length
       if(revision!==remote.revision||inputs!==count||!inputs)
         throw Error('В пакете другой формат тестов. Скачайте ZIP отдельно и проверьте его содержимое.')
+      await fetchImages(api,allImages(remote.data,remote.book),resources)
       if(!sameRemote(remote,await api.read())) throw Error('Во время загрузки задача изменилась. Повторите импорт.')
       const project=await this.createLocal({...remote.data,printSections:remote.printSections,book:remote.book,examples:data.examples},
         undefined,tests,'polygon-'+remote.id,resources)
@@ -334,19 +346,28 @@ export class Workspace {
     await this.library.ensureFolder(app.getPath('documents'))
     const dest=await this.library.destination(auth.id)
     if(!dest) return
-    const {root,existing}=dest
-    if(existing && this.project?.root===root)
-      return {kind:'existing' as const}
-    if(!this.canDiscard()) return
+    const {root}=dest
+    const existing=dest.existing||await this.store.problemId(root)===auth.id&&await fs.lstat(root).then(s=>s.isDirectory(),()=>false)
+    const active=existing&&this.project?.root===root
+    if(!active&&!this.canDiscard()) return
     if(existing) {
-      const project=await openProject(root)
-      this.warning='Открыта существующая задача. Выберите «Polygon API» и сравните изменения.'
+      const project=active?this.project!:await openProject(root)
+      const names=allImages(project.data,project.data.book)
+      let count=0
+      if(names.size&&!project.readonly&&(auth.key||this.auth)){
+        const conn=this.connect(auth)
+        if((await this.store.binding(root,conn.identity)).base)
+          count=await repairImages(conn.api,root,names)
+      }
+      const message=(count?'Загружено изображений: '+count+'. ':'')+'Задача уже открыта. Выберите «Polygon API» и сравните изменения.'
+      if(active) return {kind:'existing' as const,message}
+      this.warning=message
       return this.saved(project,auth.id)
     }
     const {api,identity,session}=this.connect(auth)
     const remote=await api.read()
     this.auth=session
-    const next=withTests?await this.importWithTests(api,remote):await this.createLocal({...remote.data,printSections:remote.printSections,book:remote.book,examples:[]},undefined,undefined,'polygon-'+auth.id)
+    const next=withTests?await this.importWithTests(api,remote):await this.createLocal({...remote.data,printSections:remote.printSections,book:remote.book,examples:[]},undefined,undefined,'polygon-'+auth.id,await fetchImages(api,allImages(remote.data,remote.book)))
     try {await this.store.bind(next.root,identity,remote.data,remote.working,remote.book)}
     catch {this.warning='Общая версия недоступна. При следующем сравнении проверьте все различия.'}
     return this.saved(next,session.id)
