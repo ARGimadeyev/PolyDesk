@@ -1,6 +1,7 @@
 import {createHash,randomBytes} from 'node:crypto'
 import {checkFields,fields,keys,type Fields} from './model'
 
+import {checkImage,imageName} from './resources'
 import type {Book} from './book'
 import {languageChanges,remoteBook,resolveLanguages} from './languageSync'
 type Params=Record<string,string>
@@ -24,18 +25,26 @@ export class Polygon {
     if(!/^[1-9]\d{0,14}$/.test(auth.id) || !auth.key || !auth.secret)
       throw Error('Введите ID задачи, ключ и секрет API Polygon.')
   }
-  private async request(method:string,values:Params) {
+  private async request(method:string,values:Params,file?:Buffer) {
     const {key,secret,pin}=this.auth
     const params=pin && method!=='problems.list' ? {...values,pin} : values
     await new Promise(resolve=>setTimeout(resolve,Math.max(0,400-(Date.now()-this.last))))
     this.last=Date.now()
+    const signedParams=signed(method,params,key,secret)
+    let body:URLSearchParams|FormData=signedParams
+    if(file){
+      const form=new FormData()
+      for(const [k,v] of signedParams) form.set(k,v)
+      form.set('file',new Blob([new Uint8Array(file)],{type:checkImage(file)==='png'?'image/png':'image/jpeg'}),values.name)
+      body=form
+    }
     return fetch('https://polygon.codeforces.com/api/'+method,{
-      method:'POST',body:signed(method,params,key,secret),redirect:'error',
+      method:'POST',body,redirect:'error',
       signal:AbortSignal.timeout(method==='problem.package'?300000:25000),credentials:'omit'
     })
   }
-  async call(method:string,values:Params) {
-    const response=await this.request(method,values)
+  async call(method:string,values:Params,file?:Buffer) {
+    const response=await this.request(method,values,file)
     let body
     try { body=await response.json() as {status:string;result:unknown;comment?:string} }
     catch { throw Error('Polygon не вернул JSON. HTTP '+response.status) }
@@ -45,6 +54,35 @@ export class Polygon {
       throw Error(method+' · HTTP '+response.status+'. '+why)
     }
     return body.result
+  }
+  private async downloadFile(method:string,params:Params,limit:number) {
+    const response=await this.request(method,{problemId:this.auth.id,...params})
+    if(!response.ok||!response.body||response.headers.get('content-type')?.includes('json'))
+      throw Error('Polygon не вернул файл '+params.name+'. Проверьте ресурсы задачи и права доступа.')
+    const reader=response.body.getReader(),chunks:Buffer[]=[]
+    let size=0
+    for(;;){
+      const {done,value}=await reader.read()
+      if(done) break
+      size+=value.length
+      if(size>limit){await reader.cancel();throw Error('Превышен размер файла '+params.name)}
+      chunks.push(Buffer.from(value))
+    }
+    return Buffer.concat(chunks)
+  }
+  async imageNames(){
+    const items=await this.call('problem.statementResources',{problemId:this.auth.id}) as {name:string}[]
+    return new Set(items.map(item=>item.name))
+  }
+  async image(name:string){
+    if(!imageName.test(name)) throw Error('Недопустимое имя изображения.')
+    const bytes=await this.downloadFile('problem.viewStatementResource',{name},16*1024**2)
+    checkImage(bytes)
+    return bytes
+  }
+  async addImage(name:string,bytes:Buffer){
+    if(!imageName.test(name)) throw Error('Недопустимое имя изображения.')
+    await this.call('problem.saveStatementResource',{problemId:this.auth.id,name,checkExisting:'true'},bytes)
   }
   private async summary() {
     const items=await this.call('problems.list',{id:this.auth.id}) as Array<{

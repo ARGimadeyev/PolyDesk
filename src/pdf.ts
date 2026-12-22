@@ -4,7 +4,7 @@ import {tmpdir} from 'node:os'
 import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {checkExamples,checkFields,fields,type Problem} from './model'
-import {imageName,readResources} from './resources'
+import {scanImages,readResources} from './resources'
 import {primaryText} from './book'
 import {hash} from './versions'
 
@@ -60,11 +60,7 @@ export async function renderPdf(p:Problem,root?:string) {
   checkExamples(p.examples)
   const source=problemTex(p)
   const names=new Set<string>()
-  const safe=source.replace(/\\includegraphics(?:\[([a-zA-Z0-9=.,]+)\])?\{([a-zA-Z0-9_.-]+)\}/g,(all,opts:string|undefined,name:string)=>{
-    if(!imageName.test(name)||opts?.split(',').some(v=>!/^(?:keepaspectratio|(?:width|height)=\d+(?:\.\d+)?(?:mm|cm|pt))$/.test(v))) return all
-    names.add(name)
-    return ''
-  })
+  const safe=scanImages(source,names)
   if(/\^\^|\\(?:input|include|includegraphics|import|subimport|usepackage|documentclass|openin|openout|closein|closeout|read|readline|write|write18|special|csname|catcode|directlua|endlinechar|scantokens|everyjob|loop|newread|newwrite|filecontents|verbatiminput|IfFileExists|InputIfFileExists|pdf[a-zA-Z]+)(?![a-zA-Z])/i.test(safe))
     throw Error('В условии есть неподдерживаемая команда TeX для доступа к файлам или выполнения кода.')
   const cwd=await fs.mkdtemp(join(tmpdir(),'polydesk-pdf-'))
@@ -91,12 +87,26 @@ export async function renderPdf(p:Problem,root?:string) {
     }
     const {file,args,env}=await engine()
     const flags=['-no-shell-escape','-halt-on-error','-interaction=nonstopmode','-file-line-error','statement.tex']
+    const prepared=new Set<string>()
     for(let i=0;i<2;i++) {
       try {await run(file,[...args,...flags],{cwd,env,windowsHide:true,timeout:15000,maxBuffer:1024**2})}
       catch(e) {
         const err=e as NodeJS.ErrnoException & {stdout?:string;killed?:boolean}
         if(err.code==='ENOENT') throw Error('Не найден pdfLaTeX. Установите TeX Live с поддержкой русского языка.')
         if(err.killed) throw Error('Превышено время сборки PDF.')
+        // TeX Live may lose generated Cyrillic metrics when its cache is cleared.
+        // Generate only standard LH fonts, outside the document's working directory.
+        const font=err.stdout?.replace(/\r?\n/g,'').match(/=(la(?:rm|bx|ss|sx|tt|ti|sl|bi)(?:0500|0600|0700|0800|0900|1000|1095|1200|1440|1728|2074|2488)) at [\d.]+pt not loadable: Metric \(TFM\)/)?.[1]
+        if(font&&!prepared.has(font)&&prepared.size<16){
+          prepared.add(font)
+          const dir=await fs.mkdtemp(join(tmpdir(),'polydesk-font-'))
+          try {
+            await run('mktextfm',[font],{cwd:dir,env,windowsHide:true,timeout:10000})
+          } catch {throw Error('Не удалось подготовить шрифт '+font+'. Проверьте русский язык и mktextfm в TeX Live.')}
+          finally {await fs.rm(dir,{recursive:true,force:true})}
+          i--
+          continue
+        }
         const reason=err.stdout?.match(/(?:^|\n)(?:.*\.tex:\d+:|! ).*(?:\n.*){0,2}/)?.[0].trim()
         throw Error('Не удалось собрать PDF. '+(reason||'Проверьте установку TeX Live и исходный текст.'))
       }

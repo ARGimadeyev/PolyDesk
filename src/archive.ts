@@ -36,16 +36,17 @@ export async function readArchive(path:string) {
         continue
       }
       const original=name==='statements/.pdf/russian/problem.pdf'
-      const image=name.startsWith('statement/resources/')?name.slice('statement/resources/'.length):''
+      const image=/^(?:statement\/resources|(?:statements|statement-sections)\/(?:\.?resources|[a-z][a-z0-9_-]*))\/([^/]+)$/.exec(name)?.[1]
       if(image&&imageName.test(image)){
         imageBytes+=entry.uncompressedSize
-        if(imageBytes>64*1024**2||resources.size>=250||resources.has(image)||entry.uncompressedSize>16*1024**2)
+        if(imageBytes>64*1024**2||(!resources.has(image)&&resources.size>=250)||entry.uncompressedSize>16*1024**2)
           throw Error('Проверьте размер и имена изображений.')
         const chunks:Buffer[]=[]
         for await(const chunk of await zip.openReadStreamPromise(entry)) chunks.push(chunk)
         const bytes=Buffer.concat(chunks)
         if(crc32(bytes)!==entry.crc32) throw Error('Повреждено изображение '+image)
         checkImage(bytes)
+        if(resources.has(image)&&!resources.get(image)!.equals(bytes)) throw Error('Разные изображения с одним именем: '+image)
         resources.set(image,bytes)
         continue
       }

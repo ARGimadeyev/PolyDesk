@@ -1,10 +1,10 @@
 # Карта проекта PolyDesk
 
-Актуально для кода 0.2.0 на 21 декабря 2026 года. [Журнал](changes.md) · [Открытые задачи](known-issues.md) · [Правила разработки](../AGENTS.md)
+Актуально для кода 0.2.0 на 22 декабря 2026 года. [Журнал](changes.md) · [Открытые задачи](known-issues.md) · [Правила разработки](../AGENTS.md)
 
 ## Границы текущего редактора
 
-Формат 1 остаётся доступен. [book.ts](../src/book.ts) описывает языки и дополнительные разделы формата 2. [archive.ts](../src/archive.ts) читает их из ZIP и экспортирует архив исходников. Цикл проверяет [languages.test.cjs](../tests/languages.test.cjs). [resources.ts](../src/resources.ts) проверяет имена и содержимое PNG/JPEG. [inserts.ts](../src/inserts.ts) управляет удалением разделов и вставкой изображений. При сборке PDF в рабочую папку передаются только явно указанные ресурсы. Проверки в [insert.cjs](../tests/insert.cjs).
+Формат 1 остаётся доступен. [book.ts](../src/book.ts) описывает языки и дополнительные разделы формата 2. [archive.ts](../src/archive.ts) читает их из ZIP и экспортирует архив исходников. Цикл проверяет [languages.test.cjs](../tests/languages.test.cjs). [resources.ts](../src/resources.ts) проверяет имена и содержимое PNG/JPEG. [inserts.ts](../src/inserts.ts) управляет удалением разделов и вставкой изображений. При сборке PDF в рабочую папку передаются только явно указанные ресурсы. [imageSync.ts](../src/imageSync.ts) собирает ссылки, проверяет файлы перед Push и получает недостающие ресурсы при повторном импорте. [polygon.ts](../src/polygon.ts) читает двоичные ответы с ограничением размера. Проверки в [insert.cjs](../tests/insert.cjs) и [polygon-images.cjs](../tests/polygon-images.cjs).
 
 [Сравнение с Polygon](polygon-coverage.md) описывает точки импорта и экспорта. [Меню вставки](insert-menu.md) и [образец таблицы](examples/scoring.tex) описывают вставку изображений и будущую генерацию таблиц по группам.
 

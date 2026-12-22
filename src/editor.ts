@@ -266,7 +266,7 @@ async function run(action:string,version?:string) {
     }
     if(reply.kind==='existing'){
       panel.close()
-      notice('Задача уже открыта. Выберите «Polygon API» и сравните изменения.')
+      notice(reply.message)
       return
     }
     if(reply.kind==='tests'){

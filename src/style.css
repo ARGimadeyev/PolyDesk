@@ -163,8 +163,8 @@ footer { padding:7px 14px; gap:10px }
 #photo { width:100%; min-height:40px; height:18vh; object-fit:contain; border-radius:8px; background:var(--panel) }
 #imageTitle { overflow-wrap:anywhere }
 #imageDialog { overflow:auto }
-#imageDialog label:has(#keepRatio) { justify-content:flex-start }
-#keepRatio { width:16px; height:16px; appearance:auto; accent-color:var(--accent) }
+#imageDialog label:has(input[type=checkbox]) { justify-content:flex-start }
+#imageDialog input[type=checkbox] { width:16px; height:16px; appearance:auto; accent-color:var(--accent) }
 @media(max-height:650px) {
   nav button { padding-block:4px }
   #insert { padding:5px }
