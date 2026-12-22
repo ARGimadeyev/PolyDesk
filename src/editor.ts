@@ -247,7 +247,7 @@ async function run(action:string,version?:string) {
     await autoSaving
     const args=request(action,version)
     if(unnamedDraft) args.draft.title='Новая задача'
-    if(action==='transfer'||action==='polygon'||action==='download'||action==='push'||action==='package') notice('Связь с Polygon…')
+    if(action==='transfer'||action==='polygon'||action==='download'||action==='push'||action==='pushCommit'||action==='commit'||action==='package') notice('Связь с Polygon…')
     const reply=await window.desk.run(action,args)
     notice('')
     if(!reply){
@@ -264,7 +264,7 @@ async function run(action:string,version?:string) {
       cloud(reply)
       return
     }
-    if(reply.kind==='existing'){
+    if(reply.kind==='existing'||reply.kind==='committed'){
       panel.close()
       notice(reply.message)
       return
@@ -354,7 +354,7 @@ async function run(action:string,version?:string) {
   }
 }
 
-for(const id of ['tasks','transfer','chooseFolder','stash','package','remember','drafts','new','open','sample','save','copy','zip','tests','export','cloud','disk','history','forget','polygon','download','reviewPull','reviewPush','accept','push'])
+for(const id of ['tasks','transfer','chooseFolder','stash','package','remember','drafts','new','open','sample','save','copy','zip','tests','export','cloud','disk','history','forget','polygon','download','reviewPull','reviewPush','accept','push','pushCommit','commit'])
   byId(id).onclick=()=>run(id)
 for(const id of sections) byId(id).onclick=()=>selectTab(id)
 byId('preview').onclick=async()=>{

@@ -103,16 +103,19 @@ byId('back').onclick=overview
 function comparison(plan:Extract<Reply,{kind:'comparison'}>) {
   const {remote,origins,conflicts,sync}=plan
   reviewButtons=sync.pull?['reviewPull']:sync.push?['reviewPush']:[]
+  if(remote.modified===true&&!sync.blocked&&!sync.pull&&sync.baseRevision===remote.revision)
+    reviewButtons.push('commit')
   showPanel('Сравнение с Polygon',[])
   overview()
-  const rev=(n:number)=>Number.isSafeInteger(n)&&n>0?'r'+n:'неизвестна'
+  const rev=(n:number|null)=>n!==null&&Number.isSafeInteger(n)&&n>=0?'r'+n:'неизвестна'
   const summary=add(details,'div','')
   summary.className='remote'
   add(summary,'b',remote.owner+'/'+remote.name+' · #'+remote.id)
   add(summary,'div','Последняя ревизия '+rev(remote.revision)+' · Рабочая копия '+rev(remote.working)+
     (remote.modified?' · Есть правки в черновике':''))
-  add(summary,'div','Общая ревизия '+rev(sync.baseRevision??0)+' · '+sync.status)
+  add(summary,'div','Общая ревизия '+rev(sync.baseRevision)+' · '+sync.status)
   if(sync.blocked) add(details,'p','Push недоступен. '+sync.blocked).className='blocked'
+  if(reviewButtons.includes('commit')) add(details,'p','Коммит создаст ревизию из всей рабочей копии на сайте без email-уведомлений. Локальные правки не отправятся.')
   if(sync.pull) add(details,'p','Pull объединит версии в локальной папке. Для отправки своих правок сравните задачу ещё раз после Pull.')
   if(sync.push) add(details,'p','Отметьте поля для отправки в черновик Polygon. Остальные правки сохранятся только в локальной папке.')
   if(origins) {
@@ -151,12 +154,17 @@ function showImpact(plan:Extract<Reply,{kind:'impact'}>) {
   impact.replaceChildren()
   const buttons=['back']
   if(!push) buttons.push('accept')
-  else if(server.length||plan.languageServer.length) buttons.push('push')
+  else if(server.length||plan.languageServer.length) {
+    buttons.push('push')
+    if(plan.canPushCommit) buttons.push('pushCommit')
+  }
   panelActions(push?'Push · Проверка перед отправкой':'Pull · Проверка перед сохранением',buttons)
   byId('accept').textContent='Pull в локальную папку'
   add(impact,'div',details.querySelector('.remote b')!.textContent!).className='remote'
   if(push) {
-    add(impact,'p','В черновик Polygon попадут только отмеченные поля. Новая ревизия не создаётся.')
+    add(impact,'p','Push отправит только отмеченные поля и связанные изображения. '+
+      (plan.canPushCommit?'«Push и коммит» после проверки создаст ревизию без email-уведомлений.':
+        'В Polygon уже есть черновик. Для коммита всей рабочей копии откройте сравнение после отправки.'))
     if(plan.packages?.length) add(impact,'p','Пакеты PDF: '+plan.packages.join(', ')+'. Проверьте их в Files → statements.ftl. Push не изменяет шаблон.')
     if(plan.images.length) add(impact,'p','Изображения для проверки и загрузки: '+plan.images.join(', '))
     const kept=Array.from(details.querySelectorAll<HTMLInputElement>('#mine input:not(:checked)'),el=>labels[el.value as keyof EditorFields])

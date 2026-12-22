@@ -32,6 +32,14 @@ async function test() {
     view.on('pageerror', e => errors.push(e.message))
     view.setDefaultTimeout(6000)
     await view.locator('embed[type="application/pdf"]').waitFor()
+    assert.equal(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().some(w=>w.isModal())),false,
+      'Предпросмотр блокирует редактор')
+    await page.bringToFront()
+    await page.locator('#title').fill('Новая сумма с правкой')
+    const first=await view.locator('embed').getAttribute('src')
+    await open.click()
+    await view.waitForFunction(old=>document.querySelector('embed')?.src && document.querySelector('embed').src!==old,first)
+    assert.equal(app.windows().length,2)
     if(process.env.PREVIEW_SCREEN) {
       await view.waitForTimeout(1200)
       await view.screenshot({path:process.env.PREVIEW_SCREEN})
@@ -54,7 +62,7 @@ async function test() {
     assert.equal((await fs.readFile(target)).subarray(0,5).toString(),'%PDF-')
     if(process.env.POLYDESK_COMPARE) {
       const content=require('node:child_process').execFileSync('pdftotext',['-layout',target,'-'],{encoding:'utf8'})
-      for(const token of ['Новая сумма','1.234','512','Условие','Подсказка','Новый ответ']) assert.ok(content.includes(token),token)
+      for(const token of ['Новая сумма с правкой','1.234','512','Условие','Подсказка','Новый ответ']) assert.ok(content.includes(token),token)
     }
     if(process.env.PREVIEW_PDF) await fs.copyFile(target,process.env.PREVIEW_PDF)
     await fs.writeFile(target,'Исходный документ')
@@ -62,7 +70,7 @@ async function test() {
     await view.getByRole('status').filter({hasText:/уже существует/}).waitFor()
     assert.equal(await fs.readFile(target,'utf8'),'Исходный документ')
     await view.close()
-    assert.equal(await page.locator('#title').inputValue(),'Новая сумма')
+    assert.equal(await page.locator('#title').inputValue(),'Новая сумма с правкой')
     assert.ok(await page.locator('#save').isEnabled())
     assert.deepEqual(requests,[])
     assert.deepEqual(errors,[])

@@ -84,8 +84,17 @@ function setupInserts(){
   byId('makeImage').onclick=async()=>{
     const w=field('imageWidth'),h=field('imageHeight')
     if(!w.reportValidity()||!h.reportValidity()) return
-    const opts=[w.value?'width='+w.valueAsNumber+'cm':'',h.value?'height='+h.valueAsNumber+'cm':'',
-      field('keepRatio').checked?'keepaspectratio':''].filter(Boolean)
+    // Polygon HTML rejects keepaspectratio. One limiting dimension preserves the ratio.
+    const opts=['width='+w.valueAsNumber+'cm']
+    if(h.value) {
+      const height='height='+h.valueAsNumber+'cm'
+      if(!field('keepRatio').checked) opts.push(height)
+      else {
+        const image=byId('photo') as HTMLImageElement
+        if(!image.naturalWidth||!image.naturalHeight) return notice('Не удалось определить размеры изображения.')
+        if(w.valueAsNumber*image.naturalHeight>h.valueAsNumber*image.naturalWidth) opts[0]=height
+      }
+    }
     const start=textArea.selectionStart,end=textArea.selectionEnd
     photo.close()
     if(!linked()) await run('save')

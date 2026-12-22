@@ -12,7 +12,7 @@ import {app,safeStorage,dialog,type BrowserWindow} from 'electron'
 import {type LocalExamples, checkFields, fields, keys, type Key, type Fields} from './model'
 import {snapshotExamples,examplesChanged,createProject,openProject,saveProject,type Project} from './project'
 import {changes,origins,effects,hash,mergeFields,resolveFields,Storage,type Choices,type Merge} from './versions'
-import {Polygon,syncStatus,pushBlock,pushChanges,sameRemote,type Remote,type Credentials} from './polygon'
+import {Polygon,syncStatus,pushBlock,pushChanges,commitWorkingCopy,sameRemote,type Remote,type Credentials} from './polygon'
 
 import {languageDiff,resolveLanguages,languageChanges} from './languageSync'
 type Preview = {
@@ -226,21 +226,45 @@ export class Workspace {
     if(push && blocked) throw Error(blocked)
     plan.reviewed={result,target,book,targetBook,images}
     const unsaved=keys.some(k=>plan.merge.local[k]!==plan.disk.data[k])
-    return {kind:'impact' as const,push,server,disk,images:[...images.keys()],packages:book?.packages,languageServer:languageChanges(plan.remote.book,targetBook),
+    return {kind:'impact' as const,push,canPushCommit:push&&plan.remote.modified===false,server,disk,images:[...images.keys()],packages:book?.packages,languageServer:languageChanges(plan.remote.book,targetBook),
       languageDisk:languageChanges(plan.disk.data.book,book),editor:unsaved?editor:null}
   }
-  private async apply(request:Request,p:Project,push:boolean) {
+  private async commit(request:Request,p:Project) {
+    const {remote,identity,sync,disk}=this.current(request,p)
+    if(!remote||remote.modified!==true||!sync||sync.pull||sync.blocked||sync.baseRevision!==remote.revision)
+      throw Error('Сначала сравните рабочую копию с Polygon и получите изменения.')
+    const conn=this.connect(request.auth)
+    if(conn.identity!==identity) throw Error('Выбран другой ключ или ID. Сравните повторно.')
+    const choice=dialog.showMessageBoxSync(this.win,{type:'question',
+      message:'Создать ревизию из черновика Polygon?',
+      detail:remote.owner+'/'+remote.name+' · #'+remote.id+' · r'+remote.revision+
+        '\nВ ревизию войдёт вся рабочая копия на сайте, включая изменения тестов и файлов, которые PolyDesk не показывает.'+
+        '\nЛокальные правки не отправятся. Коммит без email-уведомлений.',
+      buttons:['Отмена','Создать ревизию'],cancelId:0,defaultId:0})
+    if(choice!==1) return
+    ensureDisk(disk,await openProject(disk.root))
+    this.preview=undefined
+    const base=await commitWorkingCopy(conn.api,remote)
+    let message=commitMessage(base)
+    try {await this.store.bind(p.root,conn.identity,base.data,base.working,base.book)}
+    catch {message+=' Не удалось сохранить общую версию. Сравните заново.'}
+    return {kind:'committed' as const,message}
+  }
+  private async apply(request:Request,p:Project,action:'accept'|'push'|'pushCommit') {
+    const push=action!=='accept', commit=action==='pushCommit'
     const plan=this.current(request,p)
     if(plan.remote && (!plan.reviewed || !!plan.reviewed.target!==push)) throw Error('Сначала проверьте результат слияния.')
     const result=plan.reviewed?.result??resolveFields(plan.merge,request.choices??{})
     const {disk,remote,identity}=plan
     ensureDisk(disk,await openProject(disk.root))
+    let serverResult=''
     let base=remote
     if(remote && identity) {
       const conn=this.connect(request.auth)
       if(conn.identity!==identity) throw Error('Выбран другой ключ или ID. Сравните повторно.')
       const target=plan.reviewed?.target
       if(push && target) {
+        if(commit&&remote.modified!==false) throw Error('Сначала проверьте существующий черновик Polygon.')
         const updated=keys.filter(k=>remote.data[k]!==target[k])
         const changes=languageChanges(remote.book,plan.reviewed?.targetBook)
         if(!updated.length&&!changes.length) throw Error('Для отправки нет изменений. Примените результат локально.')
@@ -248,13 +272,14 @@ export class Workspace {
         const labels={title:'Название',timeLimitMs:'Время',memoryLimitMb:'Память',legend:'Условие',
           input:'Ввод',output:'Вывод',notes:'Примечание'}
         const choice=dialog.showMessageBoxSync(this.win,{type:'question',
-          message:'Записать изменения в черновик Polygon?',
+          message:commit?'Отправить изменения и создать ревизию Polygon?':'Записать изменения в черновик Polygon?',
           detail:remote.owner+'/'+remote.name+' · #'+remote.id+' · r'+remote.revision+
             '\n'+updated.map(k=>labels[k]).concat(changes.map(x=>x.id)).join(', ')+
             (images.size?'\nИзображения: '+[...images.keys()].join(', '):'')+
             (remote.modified?'\nВ рабочей копии есть незавершённые правки.':'')+
-            '\nРевизия не будет зафиксирована. Результат сохранится и в локальной папке.',
-          buttons:['Отмена','Отправить в черновик'],cancelId:0,defaultId:0})
+            (commit?'\nПосле проверки будет создана ревизия всей рабочей копии без email-уведомлений.':
+              '\nРевизия не будет зафиксирована.')+' Результат сохранится и в локальной папке.',
+          buttons:['Отмена',commit?'Отправить и создать ревизию':'Отправить в черновик'],cancelId:0,defaultId:0})
         if(choice!==1) return
         await this.record(disk)
         await this.record(disk,request.draft)
@@ -262,7 +287,11 @@ export class Workspace {
         this.preview=undefined
         const verified=await pushImages(conn.api,remote,p.root,images)
         base=await pushChanges(conn.api,verified,target,plan.reviewed?.targetBook)
-        this.warning='Изменения проверены в черновике Polygon #'+remote.id+'. Новая ревизия не создана.'
+        if(commit) {
+          try {base=await commitWorkingCopy(conn.api,base)}
+          catch(e) {throw Error('Push в рабочую копию #'+remote.id+' проверен. '+(e instanceof Error?e.message:'Сравните заново.'))}
+          serverResult=commitMessage(base)
+        } else serverResult='Изменения проверены в черновике Polygon #'+remote.id+'. Чтобы создать ревизию, откройте сравнение и нажмите «Коммит черновика».'
       } else if(!sameRemote(remote,await conn.api.read())) {
         throw Error('В Polygon уже есть новые правки. Сравните повторно.')
       } else {
@@ -281,9 +310,10 @@ export class Workspace {
         try {await this.store.bind(p.root,identity,base.data,base.working,base.book)}
         catch {this.warning='Не удалось сохранить общую версию. При следующем сравнении проверьте все различия.'}
       }
-      return this.saved(next,remote && String(remote.id))
+      const saved=await this.saved(next,remote && String(remote.id))
+      return {...saved,warning:[serverResult,saved.warning].filter(Boolean).join(' ')}
     } catch (e) {
-      if(push) throw Error('Polygon принял изменения, но локальное сохранение не завершилось. Сравните заново. '+(e instanceof Error?e.message:''))
+      if(push) throw Error(serverResult+' Локальное сохранение не завершилось. Сравните заново. '+(e instanceof Error?e.message:''))
       throw e
     }
   }
@@ -492,10 +522,15 @@ export class Workspace {
       case 'version':return this.compare('history',request,p)
       case 'disk':case 'polygon':return this.compare(action,request,p)
       case 'reviewPull':case 'reviewPush':return this.review(request,p,action==='reviewPush')
-      case 'accept':case 'push':return this.apply(request,p,action==='push')
+      case 'commit':return this.commit(request,p)
+      case 'accept':case 'push':case 'pushCommit':return this.apply(request,p,action)
       default:throw Error('Неизвестная операция.')
     }
   }
+}
+
+function commitMessage(remote:Remote) {
+  return 'Polygon #'+remote.id+' · Создана и проверена ревизия r'+remote.revision+' без email-уведомлений.'
 }
 
 function ensureDisk(a:Project,b:Project) {

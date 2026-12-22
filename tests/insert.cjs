@@ -50,7 +50,7 @@ async function test(){
     await at('imageWidth').fill('5')
     await click('makeImage')
     const code=await at('text').inputValue()
-    assert.match(code,/^Те\\includegraphics\[width=5cm,keepaspectratio\]\{[a-zA-Z0-9._-]+\.png\}кст$/)
+    assert.match(code,/^Те\\includegraphics\[width=5cm\]\{[a-zA-Z0-9._-]+\.png\}кст$/)
     await click('save')
     const name=code.match(/\{(.+\.png)\}/)[1]
     const root=path.join(tasks,'Фото')
@@ -73,6 +73,11 @@ async function test(){
     await click('accept')
     await click('interaction')
     assert.equal(await at('text').inputValue(),'Раздел interaction')
+    await click('inlineInsert')
+    await click('image')
+    await at('imageHeight').fill('1')
+    await click('makeImage')
+    assert.match(await at('text').inputValue(),/\\includegraphics\[height=1cm\]/)
     assert.deepEqual(errors,[])
     console.log('OK: wrapped tabs, confirmation, inline table, PNG, preview and ZIP')
   } finally {await close()}

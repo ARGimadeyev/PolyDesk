@@ -6,17 +6,23 @@ import {checkImage,imageName} from './resources'
 import type {Book} from './book'
 import {languageChanges,remoteBook,resolveLanguages} from './languageSync'
 type Params=Record<string,string>
+class RateLimitError extends Error {
+  constructor(){super('Polygon · HTTP 429. Слишком много запросов. Подождите и сравните задачу заново.')}
+}
 export type Credentials={id:string; key:string; secret:string; pin?:string}
 export type Remote={
-  id:number; name:string; owner:string; revision:number; working:number; modified:boolean
+  id:number; name:string; owner:string; revision:number; working:number|null; modified:boolean
   access:string; data:Fields; book?:Book; printSections?:import('./model').PrintSections
 }
 
 export function signed(method:string, values:Params, key:string, secret:string,
-  time=Math.floor(Date.now()/1000), prefix=randomBytes(3).toString('hex')) {
+  time=Math.floor(Date.now()/1000), prefix=randomBytes(3).toString('hex'),file?:Buffer) {
   const params:Params={...values,apiKey:key,time:String(time)}
-  const query=Object.keys(params).sort().map(k=>k+'='+params[k]).join('&')
-  const digest=createHash('sha512').update(prefix+'/'+method+'?'+query+'#'+secret).digest('hex')
+  const hash=createHash('sha512').update(prefix+'/'+method+'?')
+  const parts:Record<string,string|Buffer>=file?{...params,file}:params
+  for(const [i,k] of Object.keys(parts).sort().entries())
+    hash.update((i?'&':'')+k+'=').update(parts[k])
+  const digest=hash.update('#'+secret).digest('hex')
   return new URLSearchParams({...params,apiSig:prefix+digest})
 }
 
@@ -31,7 +37,7 @@ export class Polygon {
     const params=pin && method!=='problems.list' ? {...values,pin} : values
     await new Promise(resolve=>setTimeout(resolve,Math.max(0,400-(Date.now()-this.last))))
     this.last=Date.now()
-    const signedParams=signed(method,params,key,secret)
+    const signedParams=signed(method,params,key,secret,undefined,undefined,file)
     let body:URLSearchParams|FormData=signedParams
     if(file){
       const form=new FormData()
@@ -39,10 +45,12 @@ export class Polygon {
       form.set('file',new Blob([new Uint8Array(file)],{type:checkImage(file)==='png'?'image/png':'image/jpeg'}),values.name)
       body=form
     }
-    return fetch('https://polygon.codeforces.com/api/'+method,{
+    const response=await fetch('https://polygon.codeforces.com/api/'+method,{
       method:'POST',body,redirect:'error',
       signal:AbortSignal.timeout(method==='problem.package'?300000:25000),credentials:'omit'
     })
+    if(response.status===429) throw new RateLimitError()
+    return response
   }
   async call(method:string,values:Params,file?:Buffer) {
     const response=await this.request(method,values,file)
@@ -126,14 +134,15 @@ export class Polygon {
       (before.workingCopyRevision!==undefined&&before.workingCopyRevision!==after.workingCopyRevision))
       throw Error('Рабочая копия изменилась во время чтения. Сравните повторно.')
     return {id:after.id,owner:after.owner,name:after.name,access:after.accessType,
-      revision:after.revision,working:after.workingCopyRevision??0,modified:after.modified,data:fields(data),book:remoteBook(languages),
+      revision:after.revision,working:after.workingCopyRevision??null,modified:after.modified,data:fields(data),book:remoteBook(languages),
       printSections:{inputFile:info.inputFile||'stdin',outputFile:info.outputFile||'stdout',scoring:ru.scoring??'',interaction:ru.interaction??''}}
   }
 }
 
 export function pushBlock(remote:Remote,target?:Fields) {
   if(!['WRITE','OWNER'].includes(remote.access)) return 'Для записи нужны права WRITE или OWNER.'
-  if(![remote.working,remote.revision].every(n=>Number.isSafeInteger(n)&&n>0))
+  if(remote.working===null||![remote.working,remote.revision].every(n=>Number.isSafeInteger(n)&&n>=0)||
+    (remote.working===0&&remote.revision!==0))
     return 'Ревизия задачи или рабочей копии неизвестна. Проверьте копию на сайте и сравните заново.'
   if(remote.working<remote.revision)
     return 'Рабочая копия устарела. Проверьте правки на сайте, выполните Update working copy в Polygon и сравните заново.'
@@ -148,15 +157,15 @@ export function pushBlock(remote:Remote,target?:Fields) {
 }
 export function syncStatus(base:{data:Fields;revision:number|null}|null,local:Fields,remote:Remote) {
   const localChanges=base && keys.some(k=>local[k]!==base.data[k])
-  const incoming=base && (remote.working!==base.revision || keys.some(k=>remote.data[k]!==base.data[k]))
+  const incoming=base && (base.revision===null || remote.working!==base.revision || keys.some(k=>remote.data[k]!==base.data[k]))
   const blocked=pushBlock(remote)
-  const stale=remote.working>0 && remote.revision>0 && remote.working!==remote.revision
+  const stale=remote.working!==null && remote.working>0 && remote.revision>0 && remote.working!==remote.revision
   const status=stale?'Рабочая копия Polygon не совпадает с последней ревизией.':
     !base?'Первая синхронизация. Выполните Pull для привязки папки.':
-    !base.revision?'Номер общей ревизии неизвестен. Сначала выполните Pull.':
+    base.revision===null?'Номер общей ревизии неизвестен. Сначала выполните Pull.':
     incoming?(localChanges?'Изменения с обеих сторон. Сначала объедините их через Pull.':
       'Локальная версия отстаёт. Получите изменения через Pull.'):
-    localChanges?'Есть локальные правки.':'Всё синхронизировано.'
+    localChanges?'Есть локальные правки.':remote.modified?'В Polygon остался черновик без коммита.':'Всё синхронизировано.'
   return {status,blocked,baseRevision:base?.revision??null,
     pull:!stale && (!base||!!incoming),push:!blocked && !!localChanges && !incoming}
 }
@@ -168,7 +177,24 @@ export function sameRemote(a:Remote,b:Remote) {
     keys.every(k=>a.data[k]===b.data[k])
 }
 
-// No automatic retries, commit, resets or package builds. A failed request may already have applied.
+// Commit covers the entire working copy. Never retry a write on an ambiguous response.
+export async function commitWorkingCopy(api:Pick<Polygon,'read'|'call'>, remote:Remote) {
+  const blocked=pushBlock(remote)
+  if(blocked) throw Error(blocked)
+  if(remote.modified!==true) throw Error('Нет подтверждённых изменений для коммита.')
+  if(!sameRemote(remote,await api.read())) throw Error('Перед коммитом рабочая копия изменилась. Сравните заново.')
+  const uncertain='Проверьте ревизию в Polygon и сравните заново. Автоматического повтора не было.'
+  const result=await api.call('problem.commitChanges',{problemId:String(remote.id),minorChanges:'true'})
+    .catch(e=>{throw Error('Результат коммита неизвестен. '+(e instanceof RateLimitError?e.message:uncertain))}) as {committed?:boolean;conflictOccurred?:boolean}|null
+  if(result?.conflictOccurred===true) throw Error('Конфликт при коммите. '+uncertain)
+  if(result?.committed!==true||result.conflictOccurred!==false) throw Error('Polygon не подтвердил коммит. '+uncertain)
+  const after=await api.read().catch(()=>null)
+  const revision=remote.revision+1
+  if(!after||!sameRemote({...remote,revision,working:revision,modified:false},after))
+    throw Error('Polygon сообщил об успешном коммите, но сверить новую ревизию не удалось. '+uncertain)
+  return after
+}
+
 export async function pushChanges(api:Pick<Polygon,'read'|'call'>, remote:Remote, target:Fields, targetBook=remote.book) {
   checkFields(target)
   const blocked=pushBlock(remote,target)
@@ -213,7 +239,8 @@ export async function pushChanges(api:Pick<Polygon,'read'|'call'>, remote:Remote
       after=await verify()
     }
     return after
-  } catch {
+  } catch(error) {
+    if(error instanceof RateLimitError) throw Error('Запись не подтверждена. '+error.message)
     const current=await api.read().catch(()=>null)
     const labels={title:'Название',timeLimitMs:'Время',memoryLimitMb:'Память',legend:'Условие',
       input:'Ввод',output:'Вывод',notes:'Примечание'}
