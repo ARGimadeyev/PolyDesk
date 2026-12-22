@@ -41,10 +41,13 @@ test('Пересборка реального архива после сохра
   if(process.env.POLYDESK_COMPARE) {
     assert.ok(pdf,'Нет исходного PDF для сравнения')
     const {execFileSync}=require('node:child_process')
+    const source=path.join(dir,'source.pdf'),local=path.join(dir,'local.pdf')
+    await fs.writeFile(source,pdf)
+    await fs.writeFile(local,rebuilt)
     for(const dpi of [90,180]){
-      const pixels=bytes=>execFileSync('pdftoppm',['-r',String(dpi),'-png','-'],{input:bytes,maxBuffer:64*1024**2})
-      const original=pixels(pdf)
-      assert.ok(original.length>0 && original.equals(pixels(rebuilt)),'Изображения страниц отличаются при '+dpi+' dpi')
+      const pixels=file=>execFileSync('pdftoppm',['-r',String(dpi),'-png',file],{timeout:20000,maxBuffer:64*1024**2})
+      const original=pixels(source)
+      assert.ok(original.length>0 && original.equals(pixels(local)),'Изображения страниц отличаются при '+dpi+' dpi')
     }
   }
 })

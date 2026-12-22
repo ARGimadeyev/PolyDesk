@@ -27,7 +27,7 @@ function trusted(e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
 }
 let rendering=false
 ipcMain.handle('preview', async (e, problem:import('./model').Problem) => {
-  if(!trusted(e) || rendering || win.getChildWindows().length) return
+  if(!trusted(e) || rendering) return
   rendering=true
   try {
     const pdf=await workspace.statement({...problem,title:problem.title.trim()?problem.title:'Новая задача'})
