@@ -1,3 +1,5 @@
+import fs = require('node:fs/promises')
+import {tmpdir} from 'node:os'
 import {join,basename} from 'node:path'
 import {readImage,saveResources,type Resources} from './resources'
 import {problemTex,previewKey,renderPdf} from './pdf'
@@ -29,6 +31,7 @@ export type Request = {
   choices?:Choices
   selected?:Key[]
   translated?:string[]
+  withTests?:boolean
   auth?:Credentials
 }
 
@@ -93,7 +96,7 @@ export class Workspace {
     if(!root) throw Error('Выберите папку задач.')
     try {return await createProject(root,data,source,tests,resources)}
     catch(e){
-      await (await import('node:fs/promises')).rmdir(root).catch(()=>{})
+      await fs.rmdir(root).catch(()=>{})
       throw e
     }
   }
@@ -305,7 +308,28 @@ export class Workspace {
     const count=await api.downloadPackage(plan,out.filePath)
     return {kind:'archive' as const,count,revision:plan.revision}
   }
-  private async download(auth?:Credentials) {
+  private async importWithTests(api:Polygon,remote:Remote){
+    const plan=await api.packageInfo()
+    if(plan.revision!==remote.revision||remote.working!==remote.revision||remote.modified)
+      throw Error('Для импорта с тестами нужен готовый пакет той же ревизии без правок в рабочей копии. Пакет r'+plan.revision+
+        ', задача r'+remote.revision+'. Снимите отметку, чтобы получить только тексты и лимиты.')
+    const temp=await fs.mkdtemp(join(tmpdir(),'polydesk-package-'))
+    try {
+      const file=join(temp,'package.zip')
+      const count=await api.downloadPackage(plan,file)
+      const {readArchive}=await import('./archive.js')
+      const {tests,data,revision,resources}=await readArchive(file)
+      const inputs=[...tests.files.keys()].filter(k=>!k.endsWith('.a')).length
+      if(revision!==remote.revision||inputs!==count||!inputs)
+        throw Error('В пакете другой формат тестов. Скачайте ZIP отдельно и проверьте его содержимое.')
+      if(!sameRemote(remote,await api.read())) throw Error('Во время загрузки задача изменилась. Повторите импорт.')
+      const project=await this.createLocal({...remote.data,printSections:remote.printSections,book:remote.book,examples:data.examples},
+        undefined,tests,'polygon-'+remote.id,resources)
+      this.warning='Импортировано тестов: '+inputs+'. Проверьте входы и ответы в разделе «Тесты».'
+      return project
+    } finally {await fs.unlink(join(temp,'package.zip')).catch(()=>{});await fs.rmdir(temp).catch(()=>{})}
+  }
+  private async download(auth?:Credentials,withTests=false) {
     if(!auth || !/^[1-9]\d{0,14}$/.test(auth.id)) throw Error('Укажите ID задачи.')
     await this.library.ensureFolder(app.getPath('documents'))
     const dest=await this.library.destination(auth.id)
@@ -322,7 +346,7 @@ export class Workspace {
     const {api,identity,session}=this.connect(auth)
     const remote=await api.read()
     this.auth=session
-    const next=await this.createLocal({...remote.data,printSections:remote.printSections,book:remote.book,examples:[]},undefined,undefined,'polygon-'+auth.id)
+    const next=withTests?await this.importWithTests(api,remote):await this.createLocal({...remote.data,printSections:remote.printSections,book:remote.book,examples:[]},undefined,undefined,'polygon-'+auth.id)
     try {await this.store.bind(next.root,identity,remote.data,remote.working,remote.book)}
     catch {this.warning='Общая версия недоступна. При следующем сравнении проверьте все различия.'}
     return this.saved(next,session.id)
@@ -413,7 +437,7 @@ export class Workspace {
       return {kind:'exported' as const,path}
     }
     if(action==='zip') return this.importZip()
-    if(action==='download') return this.download(request.auth)
+    if(action==='download') return this.download(request.auth,request.withTests)
     if(action==='open'||action==='task'||action==='sample'||action==='new') {
       const root=action==='task'?(await this.library.resolve(request.version!)).root:action==='open'?await this.pick():undefined
       if((!root&&action==='open')||!this.canDiscard()) return
