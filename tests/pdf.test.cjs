@@ -82,3 +82,25 @@ test('Push не затирает одноимённое фото и провер
   await assert.rejects(pushImages(api,{},project.root,images),/изменился после сравнения/)
   assert.equal(writes,0)
 })
+
+test('Пакеты из files/statements.ftl доступны после сохранения, экспорта и импорта',async t=>{
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'pd-tex-'))
+  t.after(()=>fs.rm(dir,{recursive:true,force:true}))
+  const zip=path.join(dir,'source.zip')
+  await require('./archive.cjs').makeArchive(zip,undefined,{
+    'files/statements.ftl':'% \\usepackage{tikz}\n\\usepackage {amsmath}\n\\usepackage{booktabs,mathtools}\n\\usepackage{booktabs}\n\\begin {document}\n\\usepackage{array}',
+    'statement-sections/russian/legend.tex':'\\begin{tabular}{c}\\toprule A \\\\ \\bottomrule\\end{tabular}'
+  })
+  const {data}=await readArchive(zip)
+  assert.deepEqual(data.book.packages,['booktabs','mathtools'])
+  const project=await createProject(path.join(dir,'task'),data)
+  const pdf=await renderPdf(project.data)
+  assert.equal(pdf.subarray(0,5).toString(),'%PDF-')
+  const target=path.join(dir,'export.zip')
+  await require('../dist/archive').exportArchive(project,target)
+  assert.deepEqual((await readArchive(target)).data.book.packages,data.book.packages)
+  const changed={...data,book:{...data.book,packages:['tikz']}}
+  assert.notEqual(previewKey(changed),previewKey(data))
+  await assert.rejects(renderPdf({...data,book:{...data.book,packages:['shellesc']}}),/shellesc/)
+  await assert.rejects(renderPdf({...data,book:{...data.book,packages:['../bad']}}),/пакет/i)
+})

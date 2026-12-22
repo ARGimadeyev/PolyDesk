@@ -29,6 +29,7 @@ async function test(){
         const result={
           'problems.list':[{id,owner:'user',name:'task',accessType:'WRITE',revision:8,workingCopyRevision:8,modified:false}],
           'problem.packages':[{id:31,revision:7,type:'linux',state:'READY'}],
+          'problem.files':{resourceFiles:[]},
           'problem.info':{timeLimit:1000,memoryLimit:128},
           'problem.statements':{russian:{name:'Задача '+id,legend:'Текст '+id,input:'a',output:'b'},english:{name:'Task',legend:'Text',tutorial:'Proof'}}
         }[method]

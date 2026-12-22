@@ -84,8 +84,9 @@
           <div id="inlineMenu" popover>
             <button id="image"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m3 17 5-4 3 3 5-6 5 6"/></svg>Изображение…</button>
             <button id="table"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 10v10M15 10v10"/></svg>Таблица…</button>
+            <button id="texPackages"><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3zM7 8h10M12 8v8M9 16h6"/></svg>Пакеты LaTeX…</button>
           </div>
-          <footer><button id="inlineInsert" aria-label="Вставить изображение или таблицу" title="Вставить изображение или таблицу" popovertarget="inlineMenu"><svg><use href="#plus"/></svg></button><span id="filename">legend.tex</span><span id="readonly" hidden>Только чтение</span><div class="spacer"></div><span id="length"></span></footer>
+          <footer><button id="inlineInsert" aria-label="Вставка и пакеты LaTeX" title="Вставка и пакеты LaTeX" popovertarget="inlineMenu"><svg><use href="#plus"/></svg></button><span id="filename">legend.tex</span><span id="readonly" hidden>Только чтение</span><div class="spacer"></div><span id="length"></span></footer>
         </div>
       </div>
       <div id="samples" hidden>
@@ -153,6 +154,13 @@
     <strong id="removeHeading"></strong>
     <span>Текст этого раздела будет удалён только в выбранном языке. На сайте ничего не изменится.</span>
     <div><button id="cancelRemove" autofocus>Отмена</button><button id="confirmRemove" class="primary">Удалить</button></div>
+  </dialog>
+  <dialog id="packagesDialog" class="compact" aria-labelledby="packagesTitle">
+    <strong id="packagesTitle">Дополнительные пакеты LaTeX</strong>
+    <small>Для PDF на всех языках. Основные пакеты шаблона Polygon уже подключены.</small>
+    <section id="packageList"></section>
+    <small>Выбор сохранится в задаче и ZIP. На сайте проверьте Files → statements.ftl. Отправка условия не меняет этот файл.</small>
+    <div><button id="cancelPackages">Отмена</button><button id="applyPackages" class="primary">Применить</button></div>
   </dialog>
   <dialog id="imageDialog" class="compact">
     <strong id="imageTitle"></strong>

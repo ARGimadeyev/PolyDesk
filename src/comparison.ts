@@ -157,6 +157,7 @@ function showImpact(plan:Extract<Reply,{kind:'impact'}>) {
   add(impact,'div',details.querySelector('.remote b')!.textContent!).className='remote'
   if(push) {
     add(impact,'p','В черновик Polygon попадут только отмеченные поля. Новая ревизия не создаётся.')
+    if(plan.packages?.length) add(impact,'p','Пакеты PDF: '+plan.packages.join(', ')+'. Проверьте их в Files → statements.ftl. Push не изменяет шаблон.')
     if(plan.images.length) add(impact,'p','Изображения для проверки и загрузки: '+plan.images.join(', '))
     const kept=Array.from(details.querySelectorAll<HTMLInputElement>('#mine input:not(:checked)'),el=>labels[el.value as keyof EditorFields])
     if(kept.length) add(impact,'p','Останутся только в папке — '+kept.join(', ')+'.')

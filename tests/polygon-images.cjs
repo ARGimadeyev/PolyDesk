@@ -28,6 +28,10 @@ async function test(){
         const ok=result=>Response.json({status:'OK',result})
         switch(method){
           case 'problems.list':return ok([{id:123,name:'cubes',owner:'demo',revision:3,workingCopyRevision:3,accessType:'WRITE',modified:events.length>0}])
+          case 'problem.files':return ok({resourceFiles:[{name:'statements.ftl'}]})
+          case 'problem.viewFile':
+            if(name!=='statements.ftl'||body.get('type')!=='resource') throw Error('template')
+            return new Response('\\usepackage{booktabs}')
           case 'problem.info':return ok({timeLimit:1000,memoryLimit:128})
           case 'problem.statements':return ok({russian})
           case 'problem.statementResources':return ok([...resource.keys()].map(name=>({name})))
@@ -58,6 +62,7 @@ async function test(){
     await click('download')
     const diagram=path.join(dir,'diagram.png')
     assert.deepEqual(await fs.readFile(diagram),png)
+    assert.deepEqual((await openProject(root)).data.book.packages,['booktabs'])
     await fs.unlink(diagram)
     await click('cloud')
     await click('download')
@@ -65,6 +70,12 @@ async function test(){
     const [view]=await Promise.all([app.waitForEvent('window',{timeout:20000}),click('preview')])
     await view.locator('embed[type="application/pdf"]').waitFor()
     await view.close()
+    await click('inlineInsert')
+    await click('texPackages')
+    assert.ok(await page.getByLabel('booktabs',{exact:true}).isChecked())
+    await page.getByLabel('mathtools',{exact:true}).check()
+    await shot('packages')
+    await click('applyPackages')
     await at('text').fill('Найдите число кубиков на рисунке.')
     await click('inlineInsert')
     await click('image')
@@ -77,6 +88,7 @@ async function test(){
     assert.match(code,/\\begin\{center\}\n\\includegraphics\[width=4cm,keepaspectratio\]\{img-[a-f0-9]+\.png\}\n\\end\{center\}/)
     const name=code.match(/\{(img-.+\.png)\}/)[1]
     await click('save')
+    assert.deepEqual((await openProject(root)).data.book.packages,['booktabs','mathtools'])
     if(process.env.PHOTO_DEMO){
       const p=await openProject(root)
       await fs.writeFile(path.join(process.env.PHOTO_DEMO,'preview.pdf'),await renderPdf(p.data,p.root))

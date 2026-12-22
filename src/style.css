@@ -177,3 +177,9 @@ footer { padding:7px 14px; gap:10px }
 }
 #auth .importTests { display:flex; gap:9px; margin-top:16px }
 #auth #withTests { flex:none; width:17px; height:17px; appearance:auto; padding:0; accent-color:var(--accent) }
+
+#packagesDialog { width:min(520px,94vw); overflow:auto }
+#packageList { margin:0; padding:4px 0; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; overflow:auto; min-height:110px }
+#packageList label { justify-content:flex-start; font-size:14px; cursor:pointer; overflow-wrap:anywhere }
+#packageList input { width:16px; height:16px; flex:none; margin:0; appearance:auto; accent-color:var(--accent) }
+#packageList .unsupported { grid-column:1/-1; color:var(--warning) }

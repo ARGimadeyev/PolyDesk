@@ -31,8 +31,10 @@ sum/
 Для двуязычной задачи оставьте прежние поля, задайте `"formatVersion": 2` и добавьте в problem.json, например,
 
 ```json
-"layout": {"primary":"russian","languages":{"russian":["scoring"],"english":["tutorial","interaction"]}}
+"layout": {"primary":"russian","packages":["booktabs","mathtools"],"languages":{"russian":["scoring"],"english":["tutorial","interaction"]}}
 ```
+
+Необязательный массив `layout.packages` содержит имена дополнительных пакетов LaTeX в порядке подключения, без .sty, параметров и повторов. Для [примера таблицы](examples/booktabs.tex) достаточно `["booktabs"]`. При правке из IDE сохраняйте остальные поля layout. Список поддерживаемых имён находится в [texPackages.ts](../src/texPackages.ts).
 
 У каждого языка есть legend.tex, input.tex, output.tex, notes.tex. Для russian это statement/ru, для english — statement/en, для других языков — каталог с именем языка. В основном языке название берётся из title, в остальных — из name.tex. У каждого языка перечислите дополнительные файлы без расширения. Для примера создайте ru/scoring.tex, en/tutorial.tex и en/interaction.tex. Пустой файл оставляет раздел в редакторе. Для правки разбора измените только tutorial.tex. Лимиты и примеры общие. У старых задач без layout поля printSections служат запасным источником Scoring и Interaction.
 

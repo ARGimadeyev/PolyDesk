@@ -1,6 +1,7 @@
 import fs = require('node:fs/promises')
 import {tmpdir} from 'node:os'
 import {join,basename} from 'node:path'
+import {supportedPackages} from './texPackages'
 import {allImages,fetchImages,pushImages,references,repairImages} from './imageSync'
 import {readImage,readResources,saveResources,type Resources} from './resources'
 import {problemTex,previewKey,renderPdf} from './pdf'
@@ -225,7 +226,7 @@ export class Workspace {
     if(push && blocked) throw Error(blocked)
     plan.reviewed={result,target,book,targetBook,images}
     const unsaved=keys.some(k=>plan.merge.local[k]!==plan.disk.data[k])
-    return {kind:'impact' as const,push,server,disk,images:[...images.keys()],languageServer:languageChanges(plan.remote.book,targetBook),
+    return {kind:'impact' as const,push,server,disk,images:[...images.keys()],packages:book?.packages,languageServer:languageChanges(plan.remote.book,targetBook),
       languageDisk:languageChanges(plan.disk.data.book,book),editor:unsaved?editor:null}
   }
   private async apply(request:Request,p:Project,push:boolean) {
@@ -333,6 +334,7 @@ export class Workspace {
       const inputs=[...tests.files.keys()].filter(k=>!k.endsWith('.a')).length
       if(revision!==remote.revision||inputs!==count||!inputs)
         throw Error('В пакете другой формат тестов. Скачайте ZIP отдельно и проверьте его содержимое.')
+      if(data.book?.packages?.length&&remote.book) remote.book.packages=data.book.packages
       await fetchImages(api,allImages(remote.data,remote.book),resources)
       if(!sameRemote(remote,await api.read())) throw Error('Во время загрузки задача изменилась. Повторите импорт.')
       const project=await this.createLocal({...remote.data,printSections:remote.printSections,book:remote.book,examples:data.examples},
@@ -367,6 +369,12 @@ export class Workspace {
     const {api,identity,session}=this.connect(auth)
     const remote=await api.read()
     this.auth=session
+    if(!withTests&&remote.book){
+      try {
+        const packages=await api.statementPackages()
+        if(packages.length) remote.book.packages=packages
+      } catch {this.warning='Не удалось прочитать statements.ftl. Проверьте пакеты LaTeX через «+».'}
+    }
     const next=withTests?await this.importWithTests(api,remote):await this.createLocal({...remote.data,printSections:remote.printSections,book:remote.book,examples:[]},undefined,undefined,'polygon-'+auth.id,await fetchImages(api,allImages(remote.data,remote.book)))
     try {await this.store.bind(next.root,identity,remote.data,remote.working,remote.book)}
     catch {this.warning='Общая версия недоступна. При следующем сравнении проверьте все различия.'}
@@ -374,6 +382,7 @@ export class Workspace {
   }
   async handle(action:string,request:Request) {
     const p=this.project
+    if(action==='texPackages') return {kind:'texPackages' as const,names:supportedPackages}
     if(action==='image'){
       this.image=undefined
       const picked=await dialog.showOpenDialog(this.win,{title:'Вставить изображение',properties:['openFile'],
@@ -498,6 +507,7 @@ function extraChanges(left:LocalExamples,right:LocalExamples){
   const show=(d:LocalExamples)=>{
     const rows=new Map<string,string>()
     const b=d.book
+    if(b?.packages?.length) rows.set('Пакеты LaTeX',b.packages.join(', '))
     for(const [lang,t] of Object.entries(b?{[b.primary]:b.extra,...b.translations}:{}))
       for(const [key,value] of Object.entries(t)) rows.set(lang+' · '+key,String(value))
     d.examples?.forEach((pair,i)=>{

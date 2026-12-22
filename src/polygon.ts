@@ -1,6 +1,7 @@
 import {createHash,randomBytes} from 'node:crypto'
 import {checkFields,fields,keys,type Fields} from './model'
 
+import {templatePackages} from './texPackages'
 import {checkImage,imageName} from './resources'
 import type {Book} from './book'
 import {languageChanges,remoteBook,resolveLanguages} from './languageSync'
@@ -69,6 +70,12 @@ export class Polygon {
       chunks.push(Buffer.from(value))
     }
     return Buffer.concat(chunks)
+  }
+  async statementPackages(){
+    const files=await this.call('problem.files',{problemId:this.auth.id}) as {resourceFiles:{name:string}[]}
+    if(!files.resourceFiles.some(file=>file.name==='statements.ftl')) return []
+    const bytes=await this.downloadFile('problem.viewFile',{type:'resource',name:'statements.ftl'},1024**2)
+    return templatePackages(bytes.toString('utf8'))
   }
   async imageNames(){
     const items=await this.call('problem.statementResources',{problemId:this.auth.id}) as {name:string}[]

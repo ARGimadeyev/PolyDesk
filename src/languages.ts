@@ -50,7 +50,7 @@ function previewData(){
   const data=draft()
   const t=languageText()
   const extra=extrasOfLanguage()
-  return {...data,legend:t.legend,input:t.input,output:t.output,notes:t.notes,title:titleField.value,book:{primary:lang,extra,translations:{}},
+  return {...data,legend:t.legend,input:t.input,output:t.output,notes:t.notes,title:titleField.value,book:{primary:lang,extra,translations:{},packages:data.book?.packages},
     tutorialPreview:active==='tutorial'&&!byId('editor').hidden}
 }
 function setupLanguages(){
