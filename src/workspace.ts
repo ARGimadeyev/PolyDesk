@@ -6,6 +6,7 @@ import {allImages,fetchImages,pushImages,references,repairImages} from './imageS
 import {readImage,readResources,saveResources,type Resources} from './resources'
 import {problemTex,previewKey,renderPdf} from './pdf'
 import {inspectTests,type TestPlan} from './testFiles'
+import {readGroups,saveGroup,type GroupEdit} from './testGroups'
 import {Library} from './library'
 import {Vault} from './vault'
 import {app,safeStorage,dialog,type BrowserWindow} from 'electron'
@@ -34,6 +35,7 @@ export type Request = {
   selected?:Key[]
   translated?:string[]
   withTests?:boolean
+  group?:GroupEdit
   auth?:Credentials
 }
 
@@ -485,6 +487,14 @@ export class Workspace {
     }
     if(action==='tests'&&p){
       return {kind:'tests' as const,...await inspectTests(p.root,request.version)}
+    }
+    if(action==='groups'||action==='saveGroup'){
+      if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')
+      if(action==='saveGroup'){
+        if(!request.group) throw Error('Укажите имя группы.')
+        await saveGroup(p,request.group)
+      }
+      return {kind:'groups' as const,...await readGroups(p)}
     }
     if(action==='export'){
       if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')

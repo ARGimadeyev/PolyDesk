@@ -1,7 +1,7 @@
 import fs = require('node:fs/promises')
 import {join,dirname} from 'node:path'
 import {readResources,saveResources,type Resources} from './resources'
-import {installTests,type TestPlan} from './testFiles'
+import {installTests,testGuide,type TestPlan} from './testFiles'
 import {randomUUID} from 'node:crypto'
 import {checkExamples, type LocalExamples, checkFields, checkDraft, parseMeta, type Draft, type Problem} from './model'
 
@@ -24,7 +24,8 @@ async function checkFolder(dir: string) {
 
 async function read(root: string, name: string) {
   await checkFolder(root)
-  if (name !== meta) {
+  if (name === 'tests/judging.xml') await checkFolder(join(root,'tests'))
+  else if (name !== meta) {
     await checkFolder(join(root, 'statement'))
     await checkFolder(join(root, dirname(name)))
   }
@@ -206,6 +207,27 @@ async function replaceFiles(p: Project, changes: Map<string,string>) {
     throw error
   } finally {
     for (const file of cleanup) await fs.unlink(file).catch(() => {})
+  }
+}
+
+export async function saveJudging(p:Project,original:string|undefined,text:string) {
+  if(p.readonly) throw Error('Задача доступна только для чтения.')
+  checkSize([text])
+  const name='tests/judging.xml'
+  if(original!==undefined)
+    return replaceFiles({...p,original:new Map([[name,original]])},new Map([[name,text]]))
+  await checkFolder(p.root)
+  const dir=join(p.root,'tests')
+  await fs.mkdir(dir).catch(e=>{if(e.code!=='EEXIST') throw e})
+  await checkFolder(dir)
+  await fs.writeFile(join(dir,'README.md'),testGuide,{flag:'wx'}).catch(e=>{if(e.code!=='EEXIST') throw e})
+  const path=join(p.root,name)
+  const handle=await fs.open(path,'wx')
+  try {
+    try {await handle.writeFile(text);await handle.sync()} finally {await handle.close()}
+  } catch(e) {
+    await fs.unlink(path).catch(()=>{})
+    throw e
   }
 }
 

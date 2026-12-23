@@ -116,3 +116,93 @@ test('пакет Polygon с ответами и группами проходи�
     assert.deepEqual(await fs.readFile(path.join(p.root,'tests',name)),await fs.readFile(path.join(p2.root,'tests',name)))
   console.log('Проверено файлов:',src.tests.files.size)
 })
+
+const {readGroups,saveGroup}=require('../dist/testGroups')
+async function groupProject(t){
+  const dir=await temp(t),root=path.join(dir,'Группы')
+  const p=await createProject(root,{title:'Сумма',timeLimitMs:1000,memoryLimitMb:128,legend:'Сложите числа',examples:[]})
+  return {dir,p,folder:path.join(root,'tests'),file:path.join(root,'tests/judging.xml')}
+}
+test('первая пустая группа без тестов доступна после переноса ZIP',async t=>{
+  const {dir,p,file}=await groupProject(t)
+  const initial=await readGroups(p)
+  assert.deepEqual(initial.groups,[])
+  await assert.rejects(fs.stat(file),{code:'ENOENT'})
+  await saveGroup(p,{revision:initial.revision,name:' A '})
+  assert.match(await fs.readFile(path.join(p.root,'tests/README.md'),'utf8'),/Группы/)
+  const text=await fs.readFile(file,'utf8')
+  assert.match(text,/name="A"/)
+  assert.match(text,/<memory-limit>134217728<\/memory-limit>/)
+  const zip=path.join(dir,'export.zip')
+  await exportArchive(p,zip)
+  const src=await readArchive(zip)
+  const copy=await createProject(path.join(dir,'Копия'),src.data,undefined,src.tests)
+  assert.deepEqual((await readGroups(copy)).groups,[{name:'A',tests:[],dependencies:[]}])
+})
+test('переименование меняет только ссылки набора и сохраняет правки IDE',async t=>{
+  const {p,folder,file}=await groupProject(t)
+  await fs.mkdir(folder)
+  const xml='<!--keep--><judging><testset name="tests"><tests><test group="A" sample="true"/><test group="B"/></tests>'+
+    '<groups><group name="A" points="30" custom="x"/><group name="B"><dependencies><dependency group="A"/></dependencies></group></groups>'+
+    '<other><test group="A"/><dependency group="A"/></other></testset></judging>'
+  await fs.writeFile(file,xml)
+  const files={'01':'1 2\r\n','01.a':'','02':'3 4','02.a':'7','README.md':'Мои правила'}
+  for(const [id,value] of Object.entries(files)) await fs.writeFile(path.join(folder,id),value)
+  const {revision,groups}=await readGroups(p)
+  assert.deepEqual(groups,[{name:'A',tests:['01'],dependencies:[]},{name:'B',tests:['02'],dependencies:['A']}])
+  for(const name of ['B','  ','A\nB','\x00','A\u0085B','A\u2028B','A\u2029B'])
+    await assert.rejects(saveGroup(p,{revision,previous:'A',name}))
+  assert.equal(await fs.readFile(file,'utf8'),xml)
+  await saveGroup(p,{revision,previous:'A',name:'Сумма & 1'})
+  const changed=await fs.readFile(file,'utf8')
+  assert.equal(changed,xml.replace('group="A"','group="Сумма &amp; 1"').replace('name="A"','name="Сумма &amp; 1"').replace('dependency group="A"','dependency group="Сумма &amp; 1"'))
+  const now=await readGroups(p)
+  assert.deepEqual(now.groups[1].dependencies,['Сумма & 1'])
+  await fs.writeFile(file,changed.replace('custom="x"','custom="y"'))
+  await assert.rejects(saveGroup(p,{revision:now.revision,name:'C'}),/измен/)
+  assert.match(await fs.readFile(file,'utf8'),/custom="y"/)
+  const unusual=xml.replace('custom="x"','custom="a&#x2028;b"')
+  await fs.writeFile(file,unusual)
+  await assert.rejects(saveGroup(p,{revision:(await readGroups(p)).revision,name:'C'}),/символы/)
+  assert.equal(await fs.readFile(file,'utf8'),unusual)
+  for(const [id,value] of Object.entries(files)) assert.equal(await fs.readFile(path.join(folder,id),'utf8'),value)
+})
+test('неоднозначные группы, ссылки и циклы блокируют запись',async t=>{
+  const {p,folder,file}=await groupProject(t)
+  await fs.mkdir(folder)
+  const {revision}=await readGroups(p)
+  const group=(name,dep)=>'<group name="'+name+'"><dependencies><dependency group="'+dep+'"/></dependencies></group>'
+  for(const [body,error] of [
+    ['<testset/><testset/>',/один набор/i],
+    ['<testset><groups><group name="A"/><group name="A"/></groups></testset>',/повтор/i],
+    ['<testset><tests><test group="X"/></tests></testset>',/X/],
+    ['<testset><groups>'+group('A','X')+'</groups></testset>',/X/],
+    ['<testset><groups>'+group('A','B')+group('B','A')+'</groups></testset>',/цикл/i]
+  ]){
+    const xml='<judging>'+body+'</judging>'
+    await fs.writeFile(file,xml)
+    await assert.rejects(readGroups(p),error)
+    await assert.rejects(saveGroup(p,{revision,name:'X'}))
+    assert.equal(await fs.readFile(file,'utf8'),xml)
+  }
+  await fs.unlink(file)
+  await fs.symlink(path.join(p.root,'problem.json'),file)
+  await assert.rejects(saveGroup(p,{revision,name:'A'}),/обычный файл/)
+})
+test('состав группы учитывает точное имя входа и не угадывает неоднозначный путь',async t=>{
+  const {p,folder,file}=await groupProject(t)
+  await fs.mkdir(folder)
+  await fs.writeFile(path.join(folder,'1'),'1')
+  await fs.writeFile(path.join(folder,'01'),'01')
+  const set=pattern=>fs.writeFile(file,'<judging><testset>'+pattern+
+    '<tests><test group="A"/></tests><groups><group name="A"/></groups></testset></judging>')
+  await set('<input-path-pattern>tests/%d</input-path-pattern>')
+  assert.deepEqual((await readGroups(p)).groups[0].tests,['1'])
+  await set('')
+  await assert.rejects(readGroups(p),/повтор/i)
+  await set('<input-path-pattern>other/%02d</input-path-pattern>')
+  await assert.rejects(readGroups(p),/шаблон/)
+  await fs.unlink(path.join(folder,'01'))
+  await set('<input-path-pattern>tests/%02d</input-path-pattern>')
+  assert.deepEqual((await readGroups(p)).groups[0].tests,['01 (нет файла)'])
+})

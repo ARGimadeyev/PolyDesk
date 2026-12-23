@@ -7,19 +7,21 @@ import {DOMParser,XMLSerializer,type Element} from '@xmldom/xmldom'
 
 export type TestPlan={path:string;files:Map<string,{size:number;crc:number}>;judging?:string}
 export const testFile=/^\d{1,12}(?:\.a)?$/
-const guide=[
+export const testGuide=[
   '# Тесты задачи','',
   '01 — вход, 01.a — правильный ответ. Сохраняйте номера, пробелы и переводы строк.',
   'Например, для исправления ответа первого теста измените только 01.a и снова откройте «Тесты».',
   'Не путайте эти данные с примерами условия. Отсутствие ответа отличается от пустого файла.',
   'В judging.xml из Polygon порядок элементов test соответствует номерам, начиная с 1.',
   'Атрибут group ссылается на group name, dependency задаёт зависимость. cmd — исходная команда генерации.',
+  'Имя группы должно быть уникальным. При замене A на B поменяйте также test group="A" и dependency group="A" на group="B".',
+  'В «Тесты» → «Группы» можно создать пустую группу или переименовать её вместе со ссылками.',
   'При правке входа с method="generated" обновите и способ генерации перед переносом на сайт.',
   'Приложение не запускает команды и не пересчитывает ответы. ZIP переносит файлы и XML без запуска.',
   ''
 ].join('\n')
 
-async function entries(root:string){
+export async function entries(root:string){
   const dir=join(root,'tests')
   if(!(await fs.lstat(root)).isDirectory()) throw Error('Ожидалась папка задачи без ссылок.')
   const stat=await fs.lstat(dir).catch(e=>{if(e.code!=='ENOENT') throw e})
@@ -33,7 +35,7 @@ async function entries(root:string){
   }
   return result
 }
-function inputIds(names:string[]){
+export function inputIds(names:string[]){
   return names.filter(n=>/^\d+$/.test(n)).sort((a,b)=>Number(a)-Number(b)||a.length-b.length)
 }
 export async function testList(root:string){
@@ -57,15 +59,35 @@ async function readPair(root:string,id:string){
   return {input,answer}
 }
 
-async function readJudging(root:string){
+export async function readJudging(root:string){
   const file=join(root,'tests/judging.xml')
   if((await fs.stat(file)).size>16*1024**2) throw Error('Проверьте размер judging.xml.')
-  const xml=await fs.readFile(file,'utf8')
+  const xml=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await fs.readFile(file))
   if(/<!DOCTYPE|<!ENTITY/i.test(xml)) throw Error('Проверьте judging.xml.')
+  return {node:parseJudging(xml),xml}
+}
+
+export function parseJudging(xml:string){
   const doc=new DOMParser({onError:()=>{throw Error('Ошибка judging.xml.')}}).parseFromString(xml,'application/xml')
   const node=doc.documentElement
   if(node?.tagName!=='judging') throw Error('Ожидался раздел judging.')
   return node
+}
+
+export function inputWidth(set:Element){
+  const fields=Array.from(set.children)
+  function pattern(name:string){
+    const nodes=fields.filter(el=>el.tagName===name)
+    if(nodes.length>1) throw Error('В judging.xml повторяется элемент '+name+'.')
+    return nodes[0]?.textContent?.trim()
+  }
+  const input=pattern('input-path-pattern')
+  const answer=pattern('answer-path-pattern')
+  if(input===undefined&&answer===undefined) return undefined
+  const match=input?.match(/^tests\/%(?:0([1-9]|1[0-2]))?d$/)
+  if(!match||(answer!==undefined&&answer!==input+'.a'))
+    throw Error('Неподдерживаемый шаблон имён файлов в judging.xml.')
+  return Number(match[1]??1)
 }
 
 function compareJudging(node:Element,ids:string[],warnings:string[]){
@@ -75,7 +97,7 @@ function compareJudging(node:Element,ids:string[],warnings:string[]){
     return
   }
   const fields=Array.from(sets[0].children)
-  for(const name of ['tests','test-count','input-path-pattern','answer-path-pattern']){
+  for(const name of ['tests','test-count']){
     if(fields.filter(el=>el.tagName===name).length>1){
       warnings.push('Сверка пропущена: в judging.xml повторяется элемент '+name+'.')
       return
@@ -91,20 +113,17 @@ function compareJudging(node:Element,ids:string[],warnings:string[]){
     if(ids.length||declared) warnings.push('В judging.xml нет списка tests. Сверка номеров пропущена.')
     return
   }
-  const pattern=field('input-path-pattern')?.textContent?.trim()
-  const answer=field('answer-path-pattern')?.textContent?.trim()
-  const match=pattern?.match(/^tests\/%(?:0([1-9]|1[0-2]))?d$/)
-  if((pattern!==undefined&&!match)||(answer!==undefined&&answer!==pattern+'.a')){
-    warnings.push('Сверка пропущена: неподдерживаемый шаблон имён файлов в judging.xml.')
+  let width:number|undefined
+  try {width=inputWidth(sets[0])} catch(e){
+    warnings.push('Сверка пропущена. '+(e as Error).message)
     return
   }
   // With no pattern only the number is known. Never use XML paths to open files.
-  const width=Number(match?.[1]??1)
-  const expectedName=(number:number)=>String(number).padStart(width,'0')
-  const present=new Set(match?ids:ids.map(id=>String(Number(id))))
+  const expectedName=(number:number)=>String(number).padStart(width??1,'0')
+  const present=new Set(width?ids:ids.map(id=>String(Number(id))))
   const missing:string[]=[]
   for(let i=1;i<=count;i++) if(!present.has(expectedName(i))) missing.push(expectedName(i))
-  const extra=ids.filter(id=>Number(id)<1||Number(id)>count||(match&&id!==expectedName(Number(id))))
+  const extra=ids.filter(id=>Number(id)<1||Number(id)>count||(width&&id!==expectedName(Number(id))))
   if(missing.length) warnings.push('Нет входов из judging.xml: '+missing.join(', '))
   if(extra.length) warnings.push('Нет в judging.xml: '+extra.join(', '))
 }
@@ -121,8 +140,8 @@ export async function inspectTests(root:string,selected?:string){
   const duplicates=ids.filter((name,i)=>i>0&&Number(name)===Number(ids[i-1])).map(Number)
   if(duplicates.length) warnings.push('Повторяются номера тестов: '+[...new Set(duplicates)].join(', '))
   if(names.includes('judging.xml')){
-    const node=await readJudging(root).catch(()=>null)
-    if(node) compareJudging(node,ids,warnings)
+    const judging=await readJudging(root).catch(()=>null)
+    if(judging) compareJudging(judging.node,ids,warnings)
     else warnings.push('Не удалось прочитать judging.xml. Проверьте XML и размер файла (до 16 МиБ).')
   }
   return {ids,id,warnings,pair:id?await readPair(root,id):undefined}
@@ -144,7 +163,7 @@ export async function installTests(root:string,plan?:TestPlan,source?:string){
       await fs.copyFile(join(source,'tests',name),join(dir,name),fs.constants.COPYFILE_EXCL)
       written.push(name)
     }
-    if(!copy.includes('README.md')) await write('README.md',guide)
+    if(!copy.includes('README.md')) await write('README.md',testGuide)
     if(plan?.judging) await write('judging.xml',plan.judging)
     if(!plan?.files.size) return
     const zip=await openPromise(plan.path,{strictFileNames:true,autoClose:false})
@@ -185,7 +204,7 @@ export async function installTests(root:string,plan?:TestPlan,source?:string){
 export async function testExport(root:string,time:number,memory:number){
   const names=await entries(root)
   const files=names.filter(name=>testFile.test(name))
-  const node=names.includes('judging.xml')?await readJudging(root):
+  const node=names.includes('judging.xml')?(await readJudging(root)).node:
     new DOMParser().parseFromString('<judging><testset name="tests"><time-limit/><memory-limit/></testset></judging>','application/xml').documentElement!
   const sets=Array.from(node.getElementsByTagName('testset'))
   const set=sets.find(s=>s.getAttribute('name')==='tests')??sets[0]
