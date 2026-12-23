@@ -248,7 +248,7 @@ async function run(action:string,version?:string,group?:RequestData['group']) {
     const args=request(action,version)
     if(group) args.group=group
     if(unnamedDraft) args.draft.title='Новая задача'
-    if(action==='transfer'||action==='polygon'||action==='download'||action==='push'||action==='pushCommit'||action==='commit'||action==='package') notice('Связь с Polygon…')
+    if(action==='reviewTest'||action==='pushTest'||action==='transfer'||action==='polygon'||action==='download'||action==='push'||action==='pushCommit'||action==='commit'||action==='package') notice('Связь с Polygon…')
     const reply=await window.desk.run(action,args)
     notice('')
     if(!reply){
@@ -265,7 +265,8 @@ async function run(action:string,version?:string,group?:RequestData['group']) {
       cloud(reply)
       return
     }
-    if(reply.kind==='existing'||reply.kind==='committed'){
+    if(reply.kind==='testReview'){showTestReview(reply);return}
+    if(reply.kind==='existing'||reply.kind==='committed'||reply.kind==='testSent'){
       panel.close()
       notice(reply.message)
       return
@@ -382,6 +383,8 @@ byId('preview').onclick=async()=>{
 byId('examples').onclick=()=>showExamples(true)
 byId('statement').onclick=()=>showExamples(false)
 byId('dismiss').onclick=()=>panel.close()
+byId('returnToComparison').onclick=()=>run('polygon')
+byId('pushTest').onclick=()=>run('pushTest')
 panel.oncancel=e=>{if(pending)e.preventDefault()}
 panel.onclose=()=>{
   field('key').value=field('secret').value=field('pin').value=''

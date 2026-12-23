@@ -49,7 +49,7 @@ function validateDependencies(groups:Map<string,Group>){
   if(ready.length!==groups.size) throw Error('В judging.xml есть цикл зависимостей групп.')
 }
 
-async function load(p:Project){
+export async function loadTestSet(p:Project){
   const names=await entries(p.root)
   const ids=inputIds(names)
   const stored=names.includes('judging.xml')?await readJudging(p.root):undefined
@@ -73,7 +73,8 @@ async function load(p:Project){
   const width=inputWidth(set)
   const files=new Map(ids.map(id=>[width?id:String(Number(id)),id]))
   if(files.size!==ids.length) throw Error('В папке tests повторяются номера. Уточните шаблон имён в judging.xml.')
-  children(section(set,'tests'),'test').forEach((el,i)=>{
+  const tests=children(section(set,'tests'),'test')
+  tests.forEach((el,i)=>{
     const name=el.getAttribute('group')
     if(!name) return
     const group=groups.get(name)
@@ -83,11 +84,11 @@ async function load(p:Project){
     refs.push(el)
   })
   const revision=hash(JSON.stringify([p.root,stored?.xml,ids]))
-  return {original:stored?.xml,set,container,nodes,refs,groups,revision}
+  return {original:stored?.xml,set,container,nodes,refs,groups,revision,tests,ids,width}
 }
 
 export async function readGroups(p:Project){
-  const {groups,revision}=await load(p)
+  const {groups,revision}=await loadTestSet(p)
   return {groups:[...groups.values()],revision}
 }
 
@@ -95,7 +96,7 @@ export async function saveGroup(p:Project,edit:GroupEdit){
   const {previous}=edit
   const name=edit.name.trim()
   if(!name||/[\x00-\x1f\u0085\u2028\u2029\ud800-\udfff\ufffe\uffff]/u.test(name)) throw Error('Введите имя группы в одну строку.')
-  const state=await load(p)
+  const state=await loadTestSet(p)
   if(edit.revision!==state.revision) throw Error('Набор изменён в другой программе. Откройте «Группы» заново.')
   if(state.groups.has(name)) throw Error('Группа «'+name+'» уже существует.')
   const {set,original}=state
