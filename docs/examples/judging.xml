@@ -1,0 +1,21 @@
+<judging>
+  <testset name="tests">
+    <time-limit>1000</time-limit>
+    <memory-limit>268435456</memory-limit>
+    <test-count>2</test-count>
+    <input-path-pattern>tests/%02d</input-path-pattern>
+    <answer-path-pattern>tests/%02d.a</answer-path-pattern>
+    <tests>
+      <test method="manual" group="A" sample="true"/>
+      <test method="manual" group="B"/>
+    </tests>
+    <groups>
+      <group name="A" points-policy="each-test" feedback-policy="complete"/>
+      <group name="B" points-policy="each-test" feedback-policy="complete">
+        <dependencies>
+          <dependency group="A"/>
+        </dependencies>
+      </group>
+    </groups>
+  </testset>
+</judging>

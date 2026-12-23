@@ -78,7 +78,7 @@ export async function readArchive(path:string) {
   const root=doc.documentElement
   if(root?.tagName!=='problem') throw Error('Не удалось распознать пакет Polygon.')
   const judging=root.getElementsByTagName('judging')[0]
-  if(judging&&(tests.files.size||judging.getElementsByTagName('test').length))
+  if(judging&&(tests.files.size||judging.getElementsByTagName('test').length||judging.getElementsByTagName('group').length))
     tests.judging=new XMLSerializer().serializeToString(judging)
   const sets=Array.from(root.getElementsByTagName('judging')[0]?.getElementsByTagName('testset')??[])
   const suite=sets.find(x=>x.getAttribute('name')==='tests')??sets[0]

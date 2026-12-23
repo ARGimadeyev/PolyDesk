@@ -144,7 +144,18 @@ nav { flex:none; flex-wrap:wrap; align-items:center; row-gap:0; column-gap:clamp
 
 .testWarnings { max-height:18vh; overflow:auto; overflow-wrap:anywhere; line-height:1.5; margin-top:6px }
 .testText { white-space:pre-wrap; overflow-wrap:anywhere; max-height:23vh; overflow:auto; background:var(--panel); padding:12px; border-radius:8px; margin:4px 0 14px }
-#details>select { font:inherit; border:1px solid var(--border); padding:5px 12px; border-radius:6px; color:var(--accent); margin-top:10px }
+.testTools { display:flex; align-items:center; gap:12px; margin:6px 0 10px; color:var(--success); overflow-wrap:anywhere }
+.testTools select,.groupForm input { font:inherit; border:1px solid var(--border); padding:8px 12px; border-radius:7px; color:var(--ink); background:var(--surface) }
+.testTools button,.groupTable button { padding:8px 12px; color:var(--accent); background:var(--panel) }
+.groupForm { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:12px 0 8px }
+.groupForm label { width:100%; color:var(--secondary); font-weight:550; overflow-wrap:anywhere }
+.groupForm input { flex:1; min-width:130px }
+.groupTable { width:100%; border-collapse:collapse; margin-top:18px; text-align:left; font-variant-numeric:tabular-nums }
+.groupTable :is(td,th) { padding:9px 10px; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
+.groupTable thead { background:var(--panel); color:var(--secondary); font-size:13px }
+.groupTable td:last-child { width:1%; padding-right:0 }
+.groupTable button { background:none; font-size:13px }
+.groupRow:hover { background:var(--subtle) }
 
 #cloud { color:var(--accent) }
 .actions:has(#transfer:not([hidden])) { justify-content:flex-start; gap:5px }

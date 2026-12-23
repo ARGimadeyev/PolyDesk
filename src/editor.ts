@@ -224,7 +224,7 @@ function request(action:string,version?:string):RequestData {
   const translated=action==='reviewPush'?Array.from(details.querySelectorAll<HTMLInputElement>('#languageMine input:checked'),el=>el.value):undefined
   return {draft:draft(),version,choices,selected,translated,auth,withTests:action==='download'&&field('withTests').checked}
 }
-async function run(action:string,version?:string) {
+async function run(action:string,version?:string,group?:RequestData['group']) {
   if(pending || (action==='save'&&field('save').disabled)) return
   const writable=action==='save'||action==='copy'
   if(writable&&readOnly) return
@@ -246,6 +246,7 @@ async function run(action:string,version?:string) {
   try {
     await autoSaving
     const args=request(action,version)
+    if(group) args.group=group
     if(unnamedDraft) args.draft.title='Новая задача'
     if(action==='transfer'||action==='polygon'||action==='download'||action==='push'||action==='pushCommit'||action==='commit'||action==='package') notice('Связь с Polygon…')
     const reply=await window.desk.run(action,args)
@@ -269,8 +270,14 @@ async function run(action:string,version?:string) {
       notice(reply.message)
       return
     }
+    if(reply.kind==='groups'){showGroups(reply,version,group?.name.trim());return}
     if(reply.kind==='tests'){
       showPanel('Тесты · '+reply.ids.length,[])
+      const tools=add(details,'div','')
+      tools.className='testTools'
+      const groups=add(tools,'button','Группы')
+      groups.id='testGroups'
+      groups.onclick=()=>run('groups',reply.id)
       if(reply.warnings.length){
         const warnings=add(details,'div','')
         warnings.className='blocked testWarnings'
@@ -278,7 +285,8 @@ async function run(action:string,version?:string) {
         for(const warning of reply.warnings) add(warnings,'div',warning)
       }
       if(!reply.pair){add(details,'p','В папке tests нет входных файлов. Для первого теста нужен файл 01, для ответа — 01.a.');return}
-      const choose=add(details,'select','')
+      const choose=add(tools,'select','')
+      tools.prepend(choose)
       choose.setAttribute('aria-label','Номер теста')
       for(const id of reply.ids) choose.add(new Option('Тест '+id,id))
       choose.value=reply.id
