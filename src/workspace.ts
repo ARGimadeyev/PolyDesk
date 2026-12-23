@@ -5,7 +5,7 @@ import {supportedPackages} from './texPackages'
 import {allImages,fetchImages,pushImages,references,repairImages} from './imageSync'
 import {readImage,readResources,saveResources,type Resources} from './resources'
 import {problemTex,previewKey,renderPdf} from './pdf'
-import {testList,testView,type TestPlan} from './testFiles'
+import {inspectTests,type TestPlan} from './testFiles'
 import {Library} from './library'
 import {Vault} from './vault'
 import {app,safeStorage,dialog,type BrowserWindow} from 'electron'
@@ -484,9 +484,7 @@ export class Workspace {
       return {kind:'drafted' as const}
     }
     if(action==='tests'&&p){
-      const ids=await testList(p.root)
-      const id=request.version??ids[0]
-      return {kind:'tests' as const,ids,id,pair:id?await testView(p.root,id):undefined}
+      return {kind:'tests' as const,...await inspectTests(p.root,request.version)}
     }
     if(action==='export'){
       if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')

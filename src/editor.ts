@@ -271,7 +271,13 @@ async function run(action:string,version?:string) {
     }
     if(reply.kind==='tests'){
       showPanel('Тесты · '+reply.ids.length,[])
-      if(!reply.pair){add(details,'p','В папке tests нет тестов. Создайте 01 для ввода и 01.a для ответа.');return}
+      if(reply.warnings.length){
+        const warnings=add(details,'div','')
+        warnings.className='blocked testWarnings'
+        warnings.setAttribute('role','status')
+        for(const warning of reply.warnings) add(warnings,'div',warning)
+      }
+      if(!reply.pair){add(details,'p','В папке tests нет входных файлов. Для первого теста нужен файл 01, для ответа — 01.a.');return}
       const choose=add(details,'select','')
       choose.setAttribute('aria-label','Номер теста')
       for(const id of reply.ids) choose.add(new Option('Тест '+id,id))
