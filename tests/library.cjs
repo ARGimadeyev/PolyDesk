@@ -193,6 +193,54 @@ async function test(){
     assert.match(await at('details').innerText(),/Нет входов из judging\.xml: 1, 2/)
     assert.equal(await page.locator('.testText').count(),0)
     await click('dismiss')
+    await fs.copyFile('docs/examples/judging.xml',xmlFile)
+    await fs.writeFile(path.join(folder,'01'),'1 2\n')
+    await fs.writeFile(path.join(folder,'02'),'7 8\n')
+    await fs.writeFile(path.join(folder,'02.a'),'ANSWER')
+    await app.evaluate(({dialog})=>{
+      const previous=globalThis.fetch
+      const tests=[{index:1,manual:true,useInStatements:true,group:'A'}]
+      const groups=[{name:'A',pointsPolicy:'EACH_TEST',feedbackPolicy:'COMPLETE',dependencies:[]}]
+      globalThis.sentTests=[]
+      dialog.showMessageBoxSync=(_win,options)=>{globalThis.prompts.push(options);return 0}
+      globalThis.fetch=async (url,options)=>{
+        const method=url.split('/').pop(),body=options.body
+        const ok=result=>Response.json({status:'OK',result})
+        if(method==='problems.list') return ok([{id:125,name:'same',owner:'me',revision:7,workingCopyRevision:7,
+          modified:tests.length>1,accessType:'OWNER'}])
+        if(method==='problem.tests') return ok(tests)
+        if(method==='problem.viewTestGroup') return ok(groups)
+        if(method==='problem.saveTest'||method==='problem.saveTestGroup'){
+          globalThis.sentTests.push([method,body.get('problemId'),body.get('testset'),body.get('testIndex'),
+            body.get('testInput'),body.get('testGroup')||body.get('group'),body.get('dependencies'),body.get('checkExisting')])
+          if(method==='problem.saveTest'){
+            tests.push({index:2,manual:true,useInStatements:false,group:'B',inputBase64:'NyA4Cg=='})
+            groups.push({...groups[0],name:'B'})
+          }else groups[1].dependencies=['A']
+          return ok(null)
+        }
+        return previous(url,options)
+      }
+    })
+    await click('tasks')
+    await click('transfer')
+    await click('reviewTest')
+    assert.match(await at('details').innerText(),/tests\/02/)
+    assert.match(await at('details').innerText(),/7 8/)
+    assert.doesNotMatch(await at('details').innerText(),/ANSWER/)
+    await click('pushTest')
+    assert.deepEqual(await app.evaluate(()=>globalThis.sentTests),[])
+    const prompt=await app.evaluate(()=>globalThis.prompts.pop())
+    assert.equal(prompt.defaultId,0)
+    assert.match(prompt.detail,/me\/same.*#125/)
+    await app.evaluate(({dialog})=>{dialog.showMessageBoxSync=()=>1})
+    await click('pushTest')
+    assert.match(await at('alert').innerText(),/черновик/i)
+    assert.deepEqual(await app.evaluate(()=>globalThis.sentTests),[
+      ['problem.saveTest','125','tests','2','7 8\n','B',null,'true'],
+      ['problem.saveTestGroup','125','tests',null,null,'B','A',null]
+    ])
+    assert.equal(await fs.readFile(path.join(folder,'02.a'),'utf8'),'ANSWER')
     assert.deepEqual(errors,[])
     console.log('OK: drafts, library, ZIP with tests, repeated download, switching isolated tasks')
   } finally {await close();await fs.rm(dir,{recursive:true,force:true})}

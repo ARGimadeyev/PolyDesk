@@ -7,6 +7,7 @@ import {readImage,readResources,saveResources,type Resources} from './resources'
 import {problemTex,previewKey,renderPdf} from './pdf'
 import {inspectTests,type TestPlan} from './testFiles'
 import {readGroups,saveGroup,type GroupEdit} from './testGroups'
+import {reviewTest,pushTest} from './testPush'
 import {Library} from './library'
 import {Vault} from './vault'
 import {app,safeStorage,dialog,type BrowserWindow} from 'electron'
@@ -17,6 +18,7 @@ import {Polygon,syncStatus,pushBlock,pushChanges,commitWorkingCopy,sameRemote,ty
 
 import {languageDiff,resolveLanguages,languageChanges} from './languageSync'
 type Preview = {
+  test?:Awaited<ReturnType<typeof reviewTest>>
   translations?:ReturnType<typeof languageDiff>
   source:'history'|'disk'|'polygon'
   supplement?:LocalExamples
@@ -200,6 +202,44 @@ export class Workspace {
     if(!plan || plan.disk.root!==p.root || plan.before!==JSON.stringify(request.draft))
       throw Error('Сравнение устарело. Откройте его заново.')
     return plan
+  }
+  private async testTransfer(request:Request,p:Project,send:boolean){
+    const plan=this.current(request,p)
+    const {remote,sync}=plan
+    const {api,identity}=this.connect(request.auth)
+    if(plan.source!=='polygon'||!remote||!sync||sync.pull||sync.blocked||identity!==plan.identity||
+       sync.baseRevision!==remote.revision||remote.access!=='OWNER'||
+       (await this.store.common(p.root,identity))?.revision!==remote.revision)
+      throw Error('Для Push теста сравните свою привязанную задачу и выполните Pull при необходимости.')
+    ensureDisk(plan.disk,await openProject(p.root))
+    if(!send){
+      plan.test=undefined
+      const test=await reviewTest(api,p,remote)
+      plan.test=test
+      return {kind:'testReview' as const,remote,file:test.file,index:test.index,group:test.group,
+        create:test.create,input:test.input.slice(0,4096),cut:test.input.length>4096,bytes:Buffer.byteLength(test.input)}
+    }
+    const test=plan.test
+    if(!test) throw Error('Сначала проверьте отправку теста.')
+    const choice=dialog.showMessageBoxSync(this.win,{type:'question',message:'Добавить тест в черновик Polygon?',
+      detail:remote.owner+'/'+remote.name+' · #'+remote.id+' · r'+remote.revision+
+        '\nВход tests/'+test.file+' → tests, № '+test.index+
+        (test.group?'\n'+(test.create?'Новая группа: ':'Группа: ')+test.group:'\nБез группы')+
+        '\nБез ответа .a, изменения условия и коммита.',
+      buttons:['Отмена','Добавить в черновик'],cancelId:0,defaultId:0})
+    if(choice!==1) return
+    this.preview=undefined
+    await pushTest(api,p,remote,test,(before,after)=>dialog.showMessageBoxSync(this.win,{
+      type:'question',message:'Применить настройки новой группы «'+after.name+'»?',
+      detail:remote.owner+'/'+remote.name+' · #'+remote.id+' · Тест № '+test.index+' уже в черновике.'+
+        '\nНачисление: '+before.pointsPolicy+' → '+after.pointsPolicy+
+        '\nОбратная связь: '+before.feedbackPolicy+' → '+after.feedbackPolicy+
+        '\nЗависимости: нет → '+(after.dependencies.join(', ')||'нет')+
+        '\nПри отмене тест останется в черновике.',
+      buttons:['Отмена','Применить настройки'],cancelId:0,defaultId:0
+    })===1)
+    return {kind:'testSent' as const,message:'В черновике Polygon #'+remote.id+' проверен тест № '+test.index+
+      (test.group?' · группа «'+test.group+'»':'')+'. Ответ .a не отправлялся. Ревизия не создана.'}
   }
   private async review(request:Request,p:Project,push:boolean) {
     const plan=this.current(request,p)
@@ -531,6 +571,7 @@ export class Workspace {
       case 'disk':case 'polygon':return this.compare(action,request,p)
       case 'reviewPull':case 'reviewPush':return this.review(request,p,action==='reviewPush')
       case 'commit':return this.commit(request,p)
+      case 'reviewTest':case 'pushTest':return this.testTransfer(request,p,action==='pushTest')
       case 'accept':case 'push':case 'pushCommit':return this.apply(request,p,action)
       default:throw Error('Неизвестная операция.')
     }

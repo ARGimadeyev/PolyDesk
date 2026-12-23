@@ -114,6 +114,12 @@ function comparison(plan:Extract<Reply,{kind:'comparison'}>) {
   add(summary,'div','Последняя ревизия '+rev(remote.revision)+' · Рабочая копия '+rev(remote.working)+
     (remote.modified?' · Есть правки в черновике':''))
   add(summary,'div','Общая ревизия '+rev(sync.baseRevision)+' · '+sync.status)
+  if(!sync.blocked&&!sync.pull&&sync.baseRevision===remote.revision&&remote.access==='OWNER'){
+    const button=add(details,'button','Проверить новый тест и группу')
+    button.id='reviewTest'
+    button.onclick=()=>run('reviewTest')
+    add(details,'small','Отдельная проверка следующего ручного входа. Сравнение условия тесты не учитывает.')
+  }
   if(sync.blocked) add(details,'p','Push недоступен. '+sync.blocked).className='blocked'
   if(reviewButtons.includes('commit')) add(details,'p','Коммит создаст ревизию из всей рабочей копии на сайте без email-уведомлений. Локальные правки не отправятся.')
   if(sync.pull) add(details,'p','Pull объединит версии в локальной папке. Для отправки своих правок сравните задачу ещё раз после Pull.')
@@ -145,6 +151,23 @@ function comparison(plan:Extract<Reply,{kind:'comparison'}>) {
     add(article,'b',labels[key])
     choice(article,key,'Polygon',local,other,fragments,!!origins)
   }
+}
+
+function showTestReview(plan:Extract<Reply,{kind:'testReview'}>){
+  showPanel('Добавление теста в Polygon',['returnToComparison','pushTest'])
+  const {remote,create,group}=plan
+  add(details,'div',remote.owner+'/'+remote.name+' · #'+remote.id+' · r'+remote.revision+
+    (remote.modified?' · Есть изменения в черновике':'')).className='remote'
+  add(details,'h3','tests/'+plan.file+' → набор tests, № '+plan.index+' · '+plan.bytes+' байт')
+  if(create){
+    add(details,'p','Новая группа «'+create.name+'» · '+create.pointsPolicy+' · '+create.feedbackPolicy+
+      '. Зависимости: '+(create.dependencies.join(', ')||'нет')+'.')
+    add(details,'small','Настройки новой группы могут потребовать второго запроса. При сбое тест может остаться в черновике.')
+  } else add(details,'p',group?'Группа «'+group+'». Её настройки не изменятся.':'Без группы.')
+  if(group) add(details,'p','Группы должны быть включены в Polygon.')
+  if(plan.cut) add(details,'small','Показано начало входа. Отправится весь файл.')
+  add(details,'pre',plan.input).className='testText'
+  add(details,'p','Только новый вход и его группа. Ответ .a, баллы теста, примеры и условие не отправляются. Без коммита.').className='blocked'
 }
 
 function showImpact(plan:Extract<Reply,{kind:'impact'}>) {

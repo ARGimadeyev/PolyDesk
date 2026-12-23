@@ -54,8 +54,10 @@ export class Polygon {
   }
   async call(method:string,values:Params,file?:Buffer) {
     const response=await this.request(method,values,file)
+    const limited=method==='problem.tests'||method==='problem.viewTestGroup'
+      ?await this.readBytes(response,32*1024**2,method):undefined
     let body
-    try { body=await response.json() as {status:string;result:unknown;comment?:string} }
+    try { body=(limited?JSON.parse(limited.toString('utf8')):await response.json()) as {status:string;result:unknown;comment?:string} }
     catch { throw Error('Polygon не вернул JSON. HTTP '+response.status) }
     if(!response.ok || body.status!=='OK') {
       const why = /pin/i.test(body.comment??'')?'Проверьте PIN.':
@@ -68,13 +70,21 @@ export class Polygon {
     const response=await this.request(method,{problemId:this.auth.id,...params})
     if(!response.ok||!response.body||response.headers.get('content-type')?.includes('json'))
       throw Error('Polygon не вернул файл '+params.name+'. Проверьте ресурсы задачи и права доступа.')
+    return this.readBytes(response,limit,params.name)
+  }
+  private async readBytes(response:Response,limit:number,name:string){
+    if(!response.body) throw Error('Нет данных Polygon: '+name)
     const reader=response.body.getReader(),chunks:Buffer[]=[]
+    if(Number(response.headers.get('content-length'))>limit){
+      await reader.cancel()
+      throw Error('Превышен размер ответа Polygon: '+name)
+    }
     let size=0
     for(;;){
       const {done,value}=await reader.read()
       if(done) break
       size+=value.length
-      if(size>limit){await reader.cancel();throw Error('Превышен размер файла '+params.name)}
+      if(size>limit){await reader.cancel();throw Error('Превышен размер ответа Polygon: '+name)}
       chunks.push(Buffer.from(value))
     }
     return Buffer.concat(chunks)
@@ -99,7 +109,7 @@ export class Polygon {
     if(!imageName.test(name)) throw Error('Недопустимое имя изображения.')
     await this.call('problem.saveStatementResource',{problemId:this.auth.id,name,checkExisting:'true'},bytes)
   }
-  private async summary() {
+  async summary() {
     const items=await this.call('problems.list',{id:this.auth.id}) as Array<{
       id:number;name:string;owner:string;revision:number;workingCopyRevision?:number
       modified:boolean;accessType:string;deleted?:boolean
