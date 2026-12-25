@@ -6,10 +6,10 @@ import {hash} from './versions'
 export type GroupEdit={revision:string;previous?:string;name:string}
 type Group={name:string;tests:string[];dependencies:string[]}
 
-function children(parent:Element|undefined,tag:string){
+export function children(parent:Element|undefined,tag:string){
   return Array.from(parent?.children??[]).filter(el=>el.tagName===tag)
 }
-function section(parent:Element,tag:string){
+export function section(parent:Element,tag:string){
   const nodes=children(parent,tag)
   if(nodes.length>1) throw Error('В judging.xml повторяется раздел '+tag+'.')
   return nodes[0]
@@ -24,7 +24,7 @@ function initialJudging(p:Project,ids:string[]){
   return new DOMParser().parseFromString(xml,'application/xml').documentElement!
 }
 
-function validateDependencies(groups:Map<string,Group>){
+export function validateDependencies(groups:ReadonlyMap<string,Pick<Group,'name'|'dependencies'>>){
   const waiting=new Map<string,number>()
   const dependents=new Map<string,string[]>()
   const ready:string[]=[]
@@ -84,7 +84,7 @@ export async function loadTestSet(p:Project){
     refs.push(el)
   })
   const revision=hash(JSON.stringify([p.root,stored?.xml,ids]))
-  return {original:stored?.xml,set,container,nodes,refs,groups,revision,tests,ids,width}
+  return {original:stored?.xml,set,container,nodes,refs,groups,revision,tests,ids,width,names}
 }
 
 export async function readGroups(p:Project){

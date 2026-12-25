@@ -5,12 +5,12 @@ import {supportedPackages} from './texPackages'
 import {allImages,fetchImages,pushImages,references,repairImages} from './imageSync'
 import {readImage,readResources,saveResources,type Resources} from './resources'
 import {problemTex,previewKey,renderPdf} from './pdf'
-import {inspectTests,type TestPlan} from './testFiles'
-import {readGroups,saveGroup,type GroupEdit} from './testGroups'
+import {entries,installTests,inspectTests,testView,type TestPlan} from './testFiles'
+import {readTestSheet,saveTestSheet,type TestSheet} from './testEditor'
 import {reviewTest,pushTest} from './testPush'
 import {Library} from './library'
 import {Vault} from './vault'
-import {app,safeStorage,dialog,type BrowserWindow} from 'electron'
+import {app,safeStorage,dialog,shell,type BrowserWindow} from 'electron'
 import {type LocalExamples, checkFields, fields, keys, type Key, type Fields} from './model'
 import {snapshotExamples,examplesChanged,createProject,openProject,saveProject,type Project} from './project'
 import {changes,origins,effects,hash,mergeFields,resolveFields,Storage,type Choices,type Merge} from './versions'
@@ -36,8 +36,7 @@ export type Request = {
   choices?:Choices
   selected?:Key[]
   translated?:string[]
-  withTests?:boolean
-  group?:GroupEdit
+  sheet?:TestSheet
   auth?:Credentials
 }
 
@@ -229,7 +228,7 @@ export class Workspace {
       buttons:['Отмена','Добавить в черновик'],cancelId:0,defaultId:0})
     if(choice!==1) return
     this.preview=undefined
-    await pushTest(api,p,remote,test,(before,after)=>dialog.showMessageBoxSync(this.win,{
+    const result=await pushTest(api,p,remote,test,(before,after)=>dialog.showMessageBoxSync(this.win,{
       type:'question',message:'Применить настройки новой группы «'+after.name+'»?',
       detail:remote.owner+'/'+remote.name+' · #'+remote.id+' · Тест № '+test.index+' уже в черновике.'+
         '\nНачисление: '+before.pointsPolicy+' → '+after.pointsPolicy+
@@ -239,7 +238,8 @@ export class Workspace {
       buttons:['Отмена','Применить настройки'],cancelId:0,defaultId:0
     })===1)
     return {kind:'testSent' as const,message:'В черновике Polygon #'+remote.id+' проверен тест № '+test.index+
-      (test.group?' · группа «'+test.group+'»':'')+'. Ответ .a не отправлялся. Ревизия не создана.'}
+      (test.group?' · группа «'+test.group+'»':'')+'. Ответ .a не отправлялся. Ревизия не создана.'+
+      (result.normalized?' Polygon заменил переводы строк на CRLF. Файл на диске не изменён.':'')}
   }
   private async review(request:Request,p:Project,push:boolean) {
     const plan=this.current(request,p)
@@ -392,30 +392,44 @@ export class Workspace {
     const count=await api.downloadPackage(plan,out.filePath)
     return {kind:'archive' as const,count,revision:plan.revision}
   }
-  private async importWithTests(api:Polygon,remote:Remote){
+  private async importWithTests(api:Polygon,existing?:{project:Project;revision:number|null}){
     const plan=await api.packageInfo()
-    if(plan.revision!==remote.revision||remote.working!==remote.revision||remote.modified)
-      throw Error('Для импорта с тестами нужен готовый пакет той же ревизии без правок в рабочей копии. Пакет r'+plan.revision+
-        ', задача r'+remote.revision+'. Снимите отметку, чтобы получить только тексты и лимиты.')
+    const remote=await api.read()
+    if(plan.revision!==remote.revision||remote.working!==remote.revision||remote.modified!==false)
+      throw Error('Для импорта нужен готовый пакет текущей ревизии без правок в рабочей копии. Пакет r'+plan.revision+
+        ', задача r'+remote.revision+'. Проверьте рабочую копию и соберите полный пакет в Polygon.')
+    if(existing&&existing.revision!==remote.revision)
+      throw Error('Общая ревизия отличается от пакета. Сравните задачу с Polygon перед загрузкой тестов.')
     const temp=await fs.mkdtemp(join(tmpdir(),'polydesk-package-'))
+    const file=join(temp,'package.zip')
     try {
-      const file=join(temp,'package.zip')
       const count=await api.downloadPackage(plan,file)
       const {readArchive}=await import('./archive.js')
+      const {checkImportTests,keepPackage}=await import('./packages.js')
       const {tests,data,revision,resources}=await readArchive(file)
-      const inputs=[...tests.files.keys()].filter(k=>!k.endsWith('.a')).length
-      if(revision!==remote.revision||inputs!==count||!inputs)
-        throw Error('В пакете другой формат тестов. Скачайте ZIP отдельно и проверьте его содержимое.')
-      if(data.book?.packages?.length&&remote.book) remote.book.packages=data.book.packages
-      await fetchImages(api,allImages(remote.data,remote.book),resources)
+      if(revision!==remote.revision) throw Error('Ревизия архива не совпадает с задачей.')
+      checkImportTests(tests,count)
+      let message='Импортировано тестов: '+count+'.'
+      if(!existing){
+        if(remote.book) try {
+          const packages=data.book?.packages?.length?data.book.packages:await api.statementPackages()
+          if(packages.length) remote.book.packages=packages
+        } catch {message+=' Не удалось прочитать statements.ftl. Проверьте пакеты LaTeX через «+».'}
+        await fetchImages(api,allImages(remote.data,remote.book),resources)
+      }
       if(!sameRemote(remote,await api.read())) throw Error('Во время загрузки задача изменилась. Повторите импорт.')
-      const project=await this.createLocal({...remote.data,printSections:remote.printSections,book:remote.book,examples:data.examples},
+      const project=existing?.project??await this.createLocal({...remote.data,printSections:remote.printSections,book:remote.book,examples:data.examples},
         undefined,tests,'polygon-'+remote.id,resources)
-      this.warning='Импортировано тестов: '+inputs+'. Проверьте входы и ответы в разделе «Тесты».'
-      return project
-    } finally {await fs.unlink(join(temp,'package.zip')).catch(()=>{});await fs.rmdir(temp).catch(()=>{})}
+      if(existing){
+        ensureDisk(project,await openProject(project.root))
+        await installTests(project.root,tests,undefined,true)
+      }
+      try {message+=' Исходный пакет: '+await keepPackage(file,project.root,remote.id,remote.revision)+'.'}
+      catch {message+=' Не удалось сохранить исходный ZIP. Скачайте его отдельно.'}
+      return {project,remote,message}
+    } finally {await fs.unlink(file).catch(()=>{});await fs.rmdir(temp).catch(()=>{})}
   }
-  private async download(auth?:Credentials,withTests=false) {
+  private async download(auth?:Credentials) {
     if(!auth || !/^[1-9]\d{0,14}$/.test(auth.id)) throw Error('Укажите ID задачи.')
     await this.library.ensureFolder(app.getPath('documents'))
     const dest=await this.library.destination(auth.id)
@@ -427,30 +441,38 @@ export class Workspace {
     if(existing) {
       const project=active?this.project!:await openProject(root)
       const names=allImages(project.data,project.data.book)
-      let count=0
-      if(names.size&&!project.readonly&&(auth.key||this.auth)){
-        const conn=this.connect(auth)
-        if((await this.store.binding(root,conn.identity)).base)
-          count=await repairImages(conn.api,root,names)
+      let message=''
+      const files=await entries(root)
+      const missing=files.every(name=>name==='README.md')
+      if(!files.some(name=>/^\d+$/.test(name))&&(!missing||project.readonly))
+        throw Error('В задаче нет входов. Проверьте локальные файлы и judging.xml. Дозагрузка не заменяет ваши данные.')
+      if(!project.readonly){
+        if(missing||names.size&&(auth.key||this.auth)){
+          const {api,identity,session}=this.connect(auth)
+          const {base,reason}=await this.store.binding(root,identity)
+          if(missing){
+            if(!base) throw Error(reason+' Загрузка тестов остановлена.')
+            message=(await this.importWithTests(api,{project,revision:base.revision})).message+' '
+            this.auth=session
+          }
+          if(base&&names.size){
+            const count=await repairImages(api,root,names)
+            if(count) message+='Загружено изображений: '+count+'. '
+          }
+        }
       }
-      const message=(count?'Загружено изображений: '+count+'. ':'')+'Задача уже открыта. Выберите «Polygon API» и сравните изменения.'
+      message+='Задача уже открыта. Выберите «Polygon API» и сравните изменения.'
       if(active) return {kind:'existing' as const,message}
       this.warning=message
       return this.saved(project,auth.id)
     }
     const {api,identity,session}=this.connect(auth)
-    const remote=await api.read()
+    const {project,remote,message}=await this.importWithTests(api)
     this.auth=session
-    if(!withTests&&remote.book){
-      try {
-        const packages=await api.statementPackages()
-        if(packages.length) remote.book.packages=packages
-      } catch {this.warning='Не удалось прочитать statements.ftl. Проверьте пакеты LaTeX через «+».'}
-    }
-    const next=withTests?await this.importWithTests(api,remote):await this.createLocal({...remote.data,printSections:remote.printSections,book:remote.book,examples:[]},undefined,undefined,'polygon-'+auth.id,await fetchImages(api,allImages(remote.data,remote.book)))
-    try {await this.store.bind(next.root,identity,remote.data,remote.working,remote.book)}
-    catch {this.warning='Общая версия недоступна. При следующем сравнении проверьте все различия.'}
-    return this.saved(next,session.id)
+    this.warning=message
+    try {await this.store.bind(project.root,identity,remote.data,remote.working,remote.book)}
+    catch {this.warning+=' Общая версия недоступна. При следующем сравнении проверьте все различия.'}
+    return this.saved(project,session.id)
   }
   async handle(action:string,request:Request) {
     const p=this.project
@@ -525,16 +547,31 @@ export class Workspace {
       this.draftId=await this.store.writeDraft(this.draftId,request.draft)
       return {kind:'drafted' as const}
     }
-    if(action==='tests'&&p){
-      return {kind:'tests' as const,...await inspectTests(p.root,request.version)}
-    }
-    if(action==='groups'||action==='saveGroup'){
+    if(action==='testFolder'){
       if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')
-      if(action==='saveGroup'){
-        if(!request.group) throw Error('Укажите имя группы.')
-        await saveGroup(p,request.group)
+      await entries(p.root)
+      const dir=join(p.root,'tests')
+      await fs.mkdir(dir).catch(e=>{if(e.code!=='EEXIST') throw e})
+      await entries(p.root)
+      if(await shell.openPath(dir)) throw Error('Не удалось открыть папку тестов.')
+      return
+    }
+    if(action==='tests'||action==='saveTests'||action==='testPair'){
+      if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')
+      if(action==='testPair'){
+        if(!request.version) throw Error('Укажите номер теста.')
+        return {kind:'testPair' as const,id:request.version,pair:await testView(p.root,request.version)}
       }
-      return {kind:'groups' as const,...await readGroups(p)}
+      if(action==='saveTests'){
+        if(!request.sheet) throw Error('Сначала откройте набор тестов.')
+        await saveTestSheet(p,request.sheet)
+        this.preview=undefined
+      }
+      const view=await inspectTests(p.root)
+      let sheet:TestSheet|undefined
+      try {sheet=await readTestSheet(p)}
+      catch(e){view.warnings.push('Редактирование недоступно. '+(e as Error).message)}
+      return {kind:'tests' as const,...view,sheet}
     }
     if(action==='export'){
       if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')
@@ -545,7 +582,7 @@ export class Workspace {
       return {kind:'exported' as const,path}
     }
     if(action==='zip') return this.importZip()
-    if(action==='download') return this.download(request.auth,request.withTests)
+    if(action==='download') return this.download(request.auth)
     if(action==='open'||action==='task'||action==='sample'||action==='new') {
       const root=action==='task'?(await this.library.resolve(request.version!)).root:action==='open'?await this.pick():undefined
       if((!root&&action==='open')||!this.canDiscard()) return

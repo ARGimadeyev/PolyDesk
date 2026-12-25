@@ -51,23 +51,25 @@ function update() {
   const d=draft()
   const edited=JSON.stringify(d.book)!==JSON.stringify(base.book)||d.title!==base.title || sections.some(k=>d[k]!==base[k]) ||
     d.timeLimitMs!==base.timeLimitMs || d.memoryLimitMb!==base.memoryLimitMb || examplesEdited()
-  const state=!edited?'clean':drafted?'draft':'edited'
+  const state=testsDirty?'edited':!edited?'clean':drafted?'draft':'edited'
   if(state!==previousState) {window.desk.dirty(state);previousState=state}
   changed=edited
-  statusText.className=changed?'edited':folderName?'saved':''
-  statusText.textContent=readOnly?'Только чтение':autoSaving?'Сохранение…':drafted?'Черновик сохранён':changed?'Есть изменения':
+  statusText.className=testsDirty||changed?'edited':folderName?'saved':''
+  statusText.textContent=testsDirty?'Тесты не сохранены':readOnly?'Только чтение':autoSaving?'Сохранение…':drafted?'Черновик сохранён':changed?'Есть изменения':
     bundled?'Образец':folderName?'Сохранено':'Черновик'
-  field('save').disabled=readOnly||pending||(!changed&&!bundled)
-  field('copy').disabled=readOnly||pending||(!folderName&&!changed)
+  field('save').disabled=readOnly||pending||(!testsDirty&&!changed&&!bundled)
+  field('copy').disabled=testsDirty||readOnly||pending||(!folderName&&!changed)
   for(const id of ['history','disk','polygon','tests']) field(id).disabled=pending||!linked()
-  field('export').disabled=pending||!linked()||changed
+  field('export').disabled=testsDirty||pending||!linked()||changed
   field('polygon').disabled=pending||!linked()||primary()!=='russian'
+  if(testsDirty) for(const id of ['tasks','cloud','new','sample','drafts','history','disk','polygon']) field(id).disabled=true
+  else if(!pending) for(const id of ['tasks','cloud','new','sample','drafts']) field(id).disabled=false
   byId('length').textContent='Символов: '+textArea.value.length.toLocaleString('ru')
   document.title=(changed?'• ':'')+(d.title||'Новая задача')+' — PolyDesk'
 }
 function selectTab(key:Section) {
   active=key
-  document.querySelectorAll('nav button').forEach(el=>el.classList.toggle('selected',el.id===key))
+  document.querySelectorAll('#editor nav button').forEach(el=>el.classList.toggle('selected',el.id===key))
   textArea.value=sectionText(key)
   byId(key).scrollIntoView?.({block:'nearest',inline:'nearest'})
   textArea.readOnly=readOnly
@@ -78,6 +80,10 @@ function selectTab(key:Section) {
   update()
 }
 function showExamples(show:boolean) {
+  if(pending&&!byId('testPage').hidden&&testsDirty) return
+  byId('testPage').hidden=true
+  byId('statementPage').hidden=false
+  byId('tests').classList.remove('selected')
   byId('samples').hidden=!show
   byId('editor').hidden=show
   byId('examples').classList.toggle('selected',show)
@@ -222,9 +228,15 @@ function request(action:string,version?:string):RequestData {
   const selected=action==='reviewPush'?Array.from(details.querySelectorAll<HTMLInputElement>('#mine input:checked'),
     el=>el.value as keyof EditorFields):undefined
   const translated=action==='reviewPush'?Array.from(details.querySelectorAll<HTMLInputElement>('#languageMine input:checked'),el=>el.value):undefined
-  return {draft:draft(),version,choices,selected,translated,auth,withTests:action==='download'&&field('withTests').checked}
+  return {draft:draft(),version,choices,selected,translated,auth}
 }
-async function run(action:string,version?:string,group?:RequestData['group']) {
+async function run(action:string,version?:string) {
+  if(action==='save'&&testsDirty) action='saveTests'
+  if(action==='tests'&&testsDirty&&version!=='reset'){openTestPage();return}
+  if(testsDirty&&!['saveTests','tests','testPair','testFolder','texPackages','image','attach'].includes(action)){
+    notice('Сначала сохраните изменения на вкладке «Тесты» или отмените их.')
+    return
+  }
   if(pending || (action==='save'&&field('save').disabled)) return
   const writable=action==='save'||action==='copy'
   if(writable&&readOnly) return
@@ -239,14 +251,14 @@ async function run(action:string,version?:string,group?:RequestData['group']) {
   pending=true
   clearTimeout(autoTimer)
   notice('')
-  const controls=document.querySelectorAll('input,button,textarea,select')
+  const controls=document.querySelectorAll('input:enabled,button:enabled,textarea:enabled,select:enabled')
   controls.forEach(el=>el.setAttribute('disabled',''))
   let replaced=false
   let saveFailure=''
   try {
     await autoSaving
     const args=request(action,version)
-    if(group) args.group=group
+    if(action==='saveTests') args.sheet=testSheet
     if(unnamedDraft) args.draft.title='Новая задача'
     if(action==='reviewTest'||action==='pushTest'||action==='transfer'||action==='polygon'||action==='download'||action==='push'||action==='pushCommit'||action==='commit'||action==='package') notice('Связь с Polygon…')
     const reply=await window.desk.run(action,args)
@@ -260,7 +272,6 @@ async function run(action:string,version?:string,group?:RequestData['group']) {
       field('key').value=field('secret').value=''
     if(reply.kind==='access'){
       if(action==='cloud'||action==='transfer') field('problemId').value=version==='another'?'':reply.id??''
-      if(action==='cloud'||action==='transfer') field('withTests').checked=false
       if(action==='forget') field('pin').value=''
       cloud(reply)
       return
@@ -271,35 +282,8 @@ async function run(action:string,version?:string,group?:RequestData['group']) {
       notice(reply.message)
       return
     }
-    if(reply.kind==='groups'){showGroups(reply,version,group?.name.trim());return}
-    if(reply.kind==='tests'){
-      showPanel('Тесты · '+reply.ids.length,[])
-      const tools=add(details,'div','')
-      tools.className='testTools'
-      const groups=add(tools,'button','Группы')
-      groups.id='testGroups'
-      groups.onclick=()=>run('groups',reply.id)
-      if(reply.warnings.length){
-        const warnings=add(details,'div','')
-        warnings.className='blocked testWarnings'
-        warnings.setAttribute('role','status')
-        for(const warning of reply.warnings) add(warnings,'div',warning)
-      }
-      if(!reply.pair){add(details,'p','В папке tests нет входных файлов. Для первого теста нужен файл 01, для ответа — 01.a.');return}
-      const choose=add(tools,'select','')
-      tools.prepend(choose)
-      choose.setAttribute('aria-label','Номер теста')
-      for(const id of reply.ids) choose.add(new Option('Тест '+id,id))
-      choose.value=reply.id
-      choose.onchange=()=>run('tests',choose.value)
-      for(const [label,file] of [['Ввод',reply.pair.input],['Ответ',reply.pair.answer]] as const){
-        add(details,'h3',label+(file?.truncated?' · первые 64 КиБ':''))
-        add(details,'pre',file?file.text||'⟨пустой файл⟩':'Файл ответа отсутствует').className='testText'
-      }
-      add(details,'small','Правьте файлы tests/'+reply.id+' и '+reply.id+'.a в папке задачи. Чтобы перечитать их, откройте «Тесты» снова.')
-      choose.focus()
-      return
-    }
+    if(reply.kind==='testPair'){renderTestPair(reply.id,reply.pair);return}
+    if(reply.kind==='tests'){showTestPage(reply,action==='saveTests');return}
     if(reply.kind==='exported'){notice('Архив сохранён в '+reply.path);return}
     if(reply.kind==='archive'){
       add(details,'p','ZIP r'+reply.revision+' сохранён. Файлов тестов — '+reply.count+'.')
@@ -344,7 +328,7 @@ async function run(action:string,version?:string,group?:RequestData['group']) {
     memoryField.value=String(visible.memoryLimitMb??'')
     texts=structuredClone(visible)
     if(!writable) visibleNotes.clear()
-    if(!writable) showExamples(false)
+    if(!writable||action==='copy'&&!byId('testPage').hidden){clearTestPage();showExamples(false)}
     if(writable) exampleRows.forEach((row,i)=>{row.source=i;row.extra=undefined})
     else resetExamples(visible)
     switchLanguage(writable?lang:primary(),writable?active:'legend')
@@ -360,7 +344,7 @@ async function run(action:string,version?:string,group?:RequestData['group']) {
     controls.forEach(el=>el.removeAttribute('disabled'))
     update()
     schedule()
-    if(!replaced&&input) {
+    if(!replaced&&input&&input.isConnected) {
       input.focus()
       if(from!=null&&to!=null) input.setSelectionRange(from,to)
     }
@@ -394,7 +378,7 @@ panel.onclose=()=>{
 }
 message.querySelector('button')!.onclick=()=>{message.hidden=true}
 document.addEventListener('input',e=>{
-  if(panel.open) return
+  if(panel.open||byId('testPage').contains(e.target as Node)) return
   if(e.target===byId('language')||document.querySelector('.compact[open]')) return
   if(e.target===titleField) languageText().title=titleField.value
   if(e.target===textArea) writeSection(active,textArea.value)

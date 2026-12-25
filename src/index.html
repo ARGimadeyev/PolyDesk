@@ -8,8 +8,8 @@
   <script defer src="../dist/examples.js"></script>
   <script defer src="../dist/inserts.js"></script>
   <script defer src="../dist/languages.js"></script>
-  <script defer src="../dist/editor.js"></script>
   <script defer src="../dist/groups.js"></script>
+  <script defer src="../dist/editor.js"></script>
   <script defer src="../dist/comparison.js"></script>
 </head>
 <body>
@@ -56,7 +56,7 @@
       <button id="save" class="primary" disabled><svg><use href="#saveIcon"/></svg>Сохранить</button>
     </header>
     <div id="alert" role="alert" hidden><span></span><button aria-label="Закрыть сообщение">×</button></div>
-    <section>
+    <section id="statementPage">
       <input id="title" placeholder="Название задачи" aria-label="Название задачи" autocomplete="off" autofocus>
       <div class="limits">
         <label><svg><use href="#watch"/></svg>Время<input id="time" type="number" min="1" value="1000" aria-label="Время в миллисекундах">мс</label>
@@ -96,6 +96,7 @@
         <div id="pairs"></div>
       </div>
     </section>
+    <section id="testPage" aria-label="Тесты" hidden></section>
   </main>
   <dialog id="panel" aria-labelledby="heading">
     <div class="panelTop"><h2 id="heading"></h2><button id="dismiss" aria-label="Закрыть">×</button></div>
@@ -110,7 +111,7 @@
           <button id="remember">Запомнить доступ</button>
           <button id="forget">Забыть ключ</button>
         </div>
-        <label class="importTests"><input id="withTests" type="checkbox">При первом импорте добавить тесты и примеры из пакета той же ревизии</label>
+        <p>Импорт по ID загружает задачу вместе с тестами. Нужен полный пакет текущей ревизии без более новых правок в черновике.</p>
         <p>Можно выбрать переводы, разделы и лимиты для Push. Владелец может отдельно добавить новый ручной тест и его группу. Примеры, ответы .a и решения не отправляются. Чтение через API может создать вашу рабочую копию на сайте.</p>
       </div>
       <div id="details"></div>

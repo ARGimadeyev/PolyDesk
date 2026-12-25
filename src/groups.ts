@@ -1,65 +1,324 @@
-function showGroups(data:Extract<Reply,{kind:'groups'}>,testId?:string,saved?:string){
-  showPanel('Группы тестов · '+data.groups.length,[])
-  const top=add(details,'div','')
-  top.className='testTools'
-  const back=add(top,'button','← К тестам')
-  back.id='backToTests'
-  back.onclick=()=>run('tests',testId)
-  if(saved){
-    const status=add(top,'span','Группа «'+saved+'» сохранена')
-    status.setAttribute('role','status')
-  }
-  const form=add(details,'form','')
-  form.className='groupForm'
-  const label=add(form,'label','Новая группа')
-  label.htmlFor='groupName'
-  const input=add(form,'input','')
-  input.id='groupName'
-  input.placeholder='Название группы'
+type TestData=Extract<Reply,{kind:'tests'}>
+type Sheet=NonNullable<TestData['sheet']>
+type TestRow=Sheet['rows'][number]
+let testSheet:Sheet|undefined,testsDirty=false
+let testData:TestData|undefined,groupMode=false
+const selectedTests=new Set<TestRow>()
+
+function clearTestPage(){
+  testData=testSheet=undefined
+  testsDirty=groupMode=false
+  selectedTests.clear()
+  byId('testPage').replaceChildren()
+}
+function openTestPage(){
+  byId('testPage').hidden=false
+  byId('statementPage').hidden=true
+  for(const key of ['statement','examples','tests']) byId(key).classList.toggle('selected',key==='tests')
+}
+function showTestPage(data:TestData,saved:boolean){
+  const keepGroups=saved&&groupMode
+  clearTestPage()
+  testData=data
+  testSheet=data.sheet
+  groupMode=keepGroups&&!!testSheet
+  openTestPage()
+  drawTests()
+  if(saved) byId('sheetStatus').textContent='Сохранено в папке задачи'
+}
+function touchTests(redraw=false){
+  testsDirty=true
+  notice('')
+  if(redraw) drawTests()
+  byId('resetTests').textContent='Отменить правки'
+  byId('sheetStatus').textContent='Изменения попадут в файлы при сохранении'
+  update()
+}
+function testButton(parent:HTMLElement,label:string,click:()=>void,id?:string){
+  const button=add(parent,'button',label)
+  button.type='button'
+  if(id) button.id=id
+  button.onclick=click
+  return button
+}
+function testField(parent:HTMLElement,label:string,value:string,change:(text:string)=>void){
+  const input=add(parent,'input','')
+  input.setAttribute('aria-label',label)
+  input.value=value
   input.autocomplete='off'
+  input.oninput=()=>change(input.value)
+  return input
+}
+function scoreField(parent:HTMLElement,label:string,data:{points:string}){
+  const el=testField(parent,label,data.points,v=>{data.points=v.replace(',','.');touchTests()})
+  el.inputMode='decimal'
+  el.placeholder='—'
+  el.className='score'
+}
+function testSelect(parent:HTMLElement,label:string,options:string[][],value:string,change:(v:string)=>void){
+  const select=add(parent,'select','')
+  select.setAttribute('aria-label',label)
+  for(const [key,name] of options) select.add(new Option(name,key))
+  if(!options.some(([k])=>k===value)) select.add(new Option(value,value))
+  select.value=value
+  select.onchange=()=>change(select.value)
+  return select
+}
+function testCheck(parent:HTMLElement,label:string,checked:boolean,change:(v:boolean)=>void){
+  const box=add(parent,'input','')
+  box.type='checkbox'
+  box.checked=checked
+  box.setAttribute('aria-label',label)
+  box.onchange=()=>change(box.checked)
+  return box
+}
+function testGrid(parent:HTMLElement,titles:string[]){
+  const wrap=add(parent,'div','')
+  wrap.className='sheetScroll'
+  const table=add(wrap,'table','')
+  const head=table.createTHead().insertRow()
+  for(const title of titles) add(head,'th',title).scope='col'
+  return {head,body:table.createTBody()}
+}
+function orderControls<T>(parent:HTMLElement,items:T[],index:number,label:string){
+  const box=add(parent,'div','')
+  box.className='rowActions'
+  for(const step of [-1,1]){
+    const target=index+step
+    const action=(step===-1?'Поднять ':'Опустить ')+label
+    const b=testButton(box,step===-1?'↑':'↓',()=>{
+      items.splice(target,0,...items.splice(index,1))
+      touchTests(true)
+    })
+    b.setAttribute('aria-label',action)
+    b.title=action
+    b.disabled=target<0||target>=items.length
+  }
+  return box
+}
+
+function drawTests(){
+  const data=testData!,sheet=testSheet
+  const page=byId('testPage')
+  const scroll=page.querySelector('.sheetScroll')?.scrollTop??0
+  page.replaceChildren()
+  const top=add(page,'div','')
+  top.className='sheetTop'
+  const tabs=add(top,'nav','')
+  testButton(tabs,'Тесты · '+(sheet?.rows.length??data.ids.length),()=>{groupMode=false;drawTests()},'backToTests').classList.toggle('selected',!groupMode)
+  if(sheet) testButton(tabs,'Группы · '+sheet.groups.length,()=>{groupMode=true;drawTests()},'testGroups').classList.toggle('selected',groupMode)
+  testButton(top,'Открыть папку',()=>run('testFolder'),'openTestFolder')
+  testButton(top,testsDirty?'Отменить правки':'Обновить',()=>run('tests','reset'),'resetTests')
+  const status=add(page,'div',testsDirty?'Изменения попадут в файлы при сохранении':'Входы и ответы редактируются в файлах. После правок в IDE нажмите «Обновить».')
+  status.id='sheetStatus'
+  status.setAttribute('role','status')
+  if(data.warnings.length){
+    const warnings=add(page,'div','')
+    warnings.className='blocked testWarnings'
+    for(const warning of data.warnings) add(warnings,'div',warning)
+  }
+  if(groupMode&&sheet) drawGroups(page,sheet)
+  else {
+    if(sheet) drawRows(page,sheet)
+    if(data.ids.length){
+      const preview=add(page,'div','')
+      preview.id='pairPreview'
+      renderTestPair(data.id,data.pair!)
+    }else if(!sheet) add(page,'p','Нет входных файлов. Проверьте папку tests.')
+  }
+  const grid=page.querySelector('.sheetScroll')
+  if(grid) grid.scrollTop=scroll
+}
+function renderTestPair(id:string,pair:NonNullable<TestData['pair']>){
+  const preview=byId('pairPreview')
+  const data=testData!
+  data.id=id
+  data.pair=pair
+  preview.replaceChildren()
+  const bar=add(preview,'div','')
+  bar.className='sheetBar'
+  testSelect(bar,'Номер теста',data.ids.map(n=>[n,'Файл '+n]),id,n=>run('testPair',n))
+  add(bar,'span','Просмотр файлов до сохранения · tests/'+id+' и '+id+'.a')
+  const cols=add(preview,'div','')
+  cols.className='fileColumns'
+  for(const [label,file] of [['Ввод',pair.input],['Ответ',pair.answer]] as const){
+    const col=add(cols,'div','')
+    add(col,'b',label+(file?.truncated?' · первые 64 КиБ':''))
+    add(col,'pre',file?file.text||'⟨пустой файл⟩':'Файл ответа отсутствует').className='testText'
+  }
+}
+
+function drawRows(page:HTMLElement,sheet:Sheet){
+  const {rows,groups}=sheet
+  const bar=add(page,'div','')
+  bar.className='sheetBar'
+  testButton(bar,'+ Добавить тест',()=>{
+    rows.push({id:'',method:'manual',group:'',points:'',sample:false,description:'',cmd:''})
+    touchTests(true)
+    byId('sheetStatus').textContent='После сохранения заполните новый пустой вход в своём редакторе.'
+    page.querySelector('tbody tr:last-child')?.scrollIntoView({block:'nearest'})
+  },'addTest').className='primary'
+  if(!rows.length){add(page,'p','Добавьте тест или создайте вход 01 и ответ 01.a в папке tests.');return}
+  const groupOptions=groups.map(g=>[g.name,g.name])
+  const bulk=add(bar,'div','')
+  bulk.className='sheetBar bulk'
+  const amount=add(bulk,'b','')
+  const group=testSelect(bulk,'Группа выбранных тестов',[['','Группа'],...groupOptions],'',()=>{})
+  group.id='bulkGroup'
+  group.add(new Option('Без группы',''))
+  const points=testField(bulk,'Баллы выбранных тестов','',()=>{})
+  points.placeholder='Баллы'
+  points.className='score'
+  const clear=add(bulk,'label','Снять баллы')
+  const clearPoints=testCheck(clear,'Снять баллы',false,v=>{points.disabled=v})
+  testButton(bulk,'Применить',()=>{
+    for(const row of selectedTests){
+      if(group.selectedIndex>0) row.group=group.value
+      if(clearPoints.checked||points.value) row.points=clearPoints.checked?'':points.value.replace(',','.')
+    }
+    selectedTests.clear()
+    touchTests(true)
+  },'applyTests')
+  const {head,body}=testGrid(page,['','№','Файл','Способ / команда','Группа','Баллы','Пример','Порядок'])
+  const boxes:HTMLInputElement[]=[]
+  function refresh(){
+    bulk.hidden=!selectedTests.size
+    amount.textContent='Выбрано '+selectedTests.size
+    all.checked=selectedTests.size===rows.length
+    all.indeterminate=!!selectedTests.size&&!all.checked
+  }
+  const all=testCheck(head.cells[0],'Выбрать все тесты',false,on=>{
+    selectedTests.clear()
+    rows.forEach((r,i)=>{if(on) selectedTests.add(r);boxes[i].checked=on})
+    refresh()
+  })
+  rows.forEach((row,i)=>{
+    const tr=body.insertRow()
+    const label=row.id||'новый '+(i+1)
+    boxes.push(testCheck(tr.insertCell(),'Выбрать тест '+label,selectedTests.has(row),on=>{
+      if(on) selectedTests.add(row)
+      else selectedTests.delete(row)
+      refresh()
+    }))
+    add(tr,'th',String(i+1)).scope='row'
+    const file=tr.insertCell()
+    if(row.id) testButton(file,row.id,()=>run('testPair',row.id)).title='Показать вход и ответ'
+    else file.textContent='Новый'
+    const info=tr.insertCell()
+    const cmd=testField(info,'Команда теста '+label,row.cmd,v=>{row.cmd=v;row.method=v?'generated':'manual';touchTests()})
+    cmd.placeholder='Ручной'
+    cmd.title='Команда генерации. Для ручного теста оставьте пустой. Команды не запускаются.'
+    testSelect(tr.insertCell(),'Группа теста '+label,[['','—'],...groupOptions],row.group,v=>{row.group=v;touchTests()})
+    scoreField(tr.insertCell(),'Баллы теста '+label,row)
+    testCheck(tr.insertCell(),'Пример '+label,row.sample,v=>{row.sample=v;touchTests()}).title='Признак sample в XML. Текст примера в условии редактируется отдельно.'
+    const actions=orderControls(tr.insertCell(),rows,i,'тест '+label)
+    const more=testButton(actions,'…',()=>{
+      const next=tr.nextElementSibling
+      if(next?.classList.contains('rowDetail')){next.remove();return}
+      const extra=body.insertRow(tr.sectionRowIndex+1)
+      extra.className='rowDetail'
+      const cell=extra.insertCell()
+      cell.colSpan=8
+      const line=add(cell,'div','')
+      line.className='sheetBar'
+      add(line,'span','Описание')
+      testField(line,'Описание теста '+label,row.description,v=>{row.description=v;touchTests()})
+      add(line,'span','На позицию')
+      const pos=testField(line,'Новая позиция '+label,String(i+1),()=>{})
+      pos.className='score'
+      testButton(line,'Переместить',()=>{
+        const n=Number(pos.value)
+        if(!Number.isInteger(n)||n<1||n>rows.length){notice('Введите номер от 1 до '+rows.length+'.');return}
+        rows.splice(n-1,0,...rows.splice(i,1))
+        touchTests(true)
+      })
+      testButton(line,'Исключить',()=>{
+        if(row.id&&!confirm('Исключить тест '+row.id+(row.group?' из группы «'+row.group+'»':'')+
+          (row.sample?' с отметкой примера':'')+'? После сохранения пара останется в tests/excluded-… Остальные файлы будут перенумерованы.')) return
+        rows.splice(i,1)
+        selectedTests.delete(row)
+        touchTests(true)
+      }).className='danger'
+    })
+    more.setAttribute('aria-label','Свойства теста '+label)
+    more.title='Описание, перемещение и исключение'
+  })
+  refresh()
+}
+
+function drawGroups(page:HTMLElement,sheet:Sheet){
+  const {groups,rows}=sheet
+  const form=add(page,'form','')
+  form.className='sheetBar groupForm'
+  const input=testField(form,'Имя группы','',()=>{})
+  input.id='groupName'
+  input.placeholder='Имя новой группы'
   input.required=true
   const submit=add(form,'button','Создать группу')
   submit.id='saveGroup'
   submit.className='primary'
-  const cancel=add(form,'button','Отмена')
-  cancel.id='cancelGroup'
-  cancel.type='button'
+  let editing:Sheet['groups'][number]|undefined
+  const cancel=testButton(form,'Отмена',()=>{notice('');drawTests()},'cancelGroup')
   cancel.hidden=true
-  let previous:string|undefined
-  function edit(name?:string){
-    notice('')
-    previous=name
-    label.textContent=name===undefined?'Новая группа':'Новое имя группы «'+name+'»'
-    input.value=name??''
-    submit.textContent=name===undefined?'Создать группу':'Сохранить'
-    cancel.hidden=name===undefined
-    input.focus()
-    input.select()
-  }
-  cancel.onclick=()=>edit()
   form.onsubmit=e=>{
     e.preventDefault()
-    void run('saveGroup',testId,{name:input.value,previous,revision:data.revision})
+    const name=input.value.trim()
+    if(!name){notice('Введите имя группы.');return}
+    if(groups.some(g=>g!==editing&&g.name===name)){notice('Группа «'+name+'» уже существует.');return}
+    if(editing){
+      const old=editing.name
+      for(const row of rows) if(row.group===old) row.group=name
+      for(const g of groups) g.dependencies=g.dependencies.map(d=>d===old?name:d)
+      editing.name=name
+    }else groups.push({id:'',name,points:'',pointsPolicy:'each-test',feedbackPolicy:'complete',dependencies:[]})
+    touchTests(true)
+    field('groupName').focus()
   }
-  add(details,'small','Изменения сохраняются в tests/judging.xml. При переименовании обновятся ссылки тестов и зависимых групп.')
-  if(!data.groups.length){
-    add(details,'p','Групп пока нет. Новая группа создаётся без тестов.')
-  } else {
-    const table=add(details,'table','')
-    table.className='groupTable'
-    const head=table.createTHead().insertRow()
-    for(const title of ['Группа','Тесты','Зависит от','']) add(head,'th',title).scope='col'
-    const body=table.createTBody()
-    for(const group of data.groups){
-      const row=body.insertRow()
-      row.className='groupRow'
-      add(row,'th',group.name).scope='row'
-      add(row,'td',group.tests.join(', ')||'—')
-      add(row,'td',group.dependencies.join(', ')||'—')
-      const rename=add(row.insertCell(),'button','Переименовать')
-      rename.setAttribute('aria-label','Переименовать группу '+group.name)
-      rename.onclick=()=>edit(group.name)
+  if(!groups.length){add(page,'p','Создайте первую группу и назначьте её тестам.');return}
+  const {body}=testGrid(page,['Группа','Тесты','Баллы','Начисление','Результат','Зависит от','Порядок'])
+  for(const [i,g] of groups.entries()){
+    const tr=body.insertRow()
+    tr.className='groupRow'
+    const title=add(tr,'th','')
+    title.scope='row'
+    add(title,'b',g.name)
+    const rename=testButton(title,'Переименовать',()=>{
+      editing=g
+      input.value=g.name
+      input.placeholder='Новое имя'
+      submit.textContent='Переименовать'
+      cancel.hidden=false
+      input.focus()
+      input.select()
+    })
+    rename.setAttribute('aria-label','Переименовать группу '+g.name)
+    const members=rows.flatMap((r,n)=>r.group===g.name?[testData!.ids[n]??String(n+1)]:[])
+    tr.insertCell().textContent=members.join(', ')||'—'
+    scoreField(tr.insertCell(),'Баллы группы '+g.name,g)
+    testSelect(tr.insertCell(),'Начисление группы '+g.name,[['each-test','За тест'],['complete-group','За группу']],g.pointsPolicy,v=>{g.pointsPolicy=v;touchTests()})
+    testSelect(tr.insertCell(),'Обратная связь группы '+g.name,[['complete','Полный'],['icpc','Первая ошибка'],['points','Баллы'],['none','Скрыт']],g.feedbackPolicy,v=>{g.feedbackPolicy=v;touchTests()})
+    const deps=tr.insertCell()
+    if(groups.length===1) deps.textContent='—'
+    for(const other of groups){
+      if(other===g) continue
+      const label=add(deps,'label','')
+      testCheck(label,'Зависит от '+other.name,g.dependencies.includes(other.name),v=>{
+        g.dependencies=v?[...g.dependencies,other.name]:g.dependencies.filter(n=>n!==other.name)
+        touchTests()
+      })
+      label.append(other.name)
     }
+    const actions=orderControls(tr.insertCell(),groups,i,'группу '+g.name)
+    const remove=testButton(actions,'×',()=>{
+      const affected=groups.filter(other=>other.dependencies.includes(g.name)).map(other=>other.name)
+      if(!confirm('Удалить группу «'+g.name+'»? Без группы останутся тесты '+(members.join(', ')||'—')+
+        '. Ссылки будут сняты у групп '+(affected.join(', ')||'—')+'. Файлы тестов сохранятся.')) return
+      for(const row of rows) if(row.group===g.name) row.group=''
+      for(const other of groups) other.dependencies=other.dependencies.filter(n=>n!==g.name)
+      groups.splice(i,1)
+      touchTests(true)
+    })
+    remove.setAttribute('aria-label','Удалить группу '+g.name)
+    remove.title='Удалить группу'
   }
-  input.focus()
 }

@@ -4,6 +4,7 @@ import {dirname,join} from 'node:path'
 import {openPromise} from 'yauzl'
 import {crc32} from 'node:zlib'
 import {DOMParser} from '@xmldom/xmldom'
+import {inputIds,inputWidth,parseJudging,type TestPlan} from './testFiles'
 
 type Package={id:number;revision:number;state:string;type:string}
 type Summary={revision:number;workingCopyRevision?:number;modified:boolean}
@@ -22,6 +23,37 @@ export function readyPackage(items:Package[],problem:Summary) {
     'ZIP сохранится отдельно. Открытая задача не изменится.'
   ].filter(Boolean).join('\n')
   return {id:pkg.id,revision:pkg.revision,type,detail}
+}
+
+// The standalone ZIP may use other paths. An editable import must account for every input.
+export function checkImportTests(plan:TestPlan,count:number){
+  const files=[...plan.files.keys()]
+  const ids=inputIds(files)
+  const sets=plan.judging?Array.from(parseJudging(plan.judging).children).filter(el=>el.tagName==='testset'):[]
+  if(sets.length!==1||!ids.length||ids.length!==count)
+    throw Error('Для импорта нужен один набор тестов с числовыми входами в tests/. Скачайте ZIP отдельно и проверьте его содержимое.')
+  const set=sets[0],width=inputWidth(set)
+  const sections=Array.from(set.children)
+  const lists=sections.filter(el=>el.tagName==='tests')
+  const counts=sections.filter(el=>el.tagName==='test-count')
+  if(lists.length>1||counts.length>1||
+    (counts.length&&Number(counts[0].textContent)!==count)||
+    (lists.length&&Array.from(lists[0].children).filter(el=>el.tagName==='test').length!==count)||
+    ids.some((id,i)=>Number(id)!==i+1||(width&&id!==String(i+1).padStart(width,'0')))||
+    files.some(name=>name.endsWith('.a')&&!plan.files.has(name.slice(0,-2))))
+    throw Error('Набор тестов в ZIP неполный или номера входов не совпадают с problem.xml. Проверьте пакет в Polygon.')
+}
+
+export async function keepPackage(file:string,root:string,id:number,revision:number){
+  const stem='polygon-'+id+'-r'+revision
+  for(let n=1;n<=1000;n++){
+    const name=stem+(n===1?'':'-'+n)+'.zip'
+    try {
+      await fs.copyFile(file,join(root,name),fs.constants.COPYFILE_EXCL)
+      return name
+    } catch(e) {if((e as NodeJS.ErrnoException).code!=='EEXIST') throw e}
+  }
+  throw Error('Не удалось подобрать имя исходного ZIP.')
 }
 
 // Inspect the directory and manifest only. No executable or test is extracted.

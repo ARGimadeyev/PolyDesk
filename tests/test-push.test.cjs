@@ -148,3 +148,25 @@ test('отмена настройки и правка группы во врем
     assert.equal(f.writes.length,1)
   }
 })
+test('Polygon заменил LF на CRLF, проверка отличает это от изменения входа',async t=>{
+  const f=await fixture(t)
+  await f.write('02','7 8\n')
+  const call=f.api.call
+  f.api.call=async(method,args)=>{
+    const result=await call(method,args)
+    if(method==='problem.saveTest') f.tests[1].inputBase64=Buffer.from('7 8\r\n').toString('base64')
+    return result
+  }
+  const plan=await reviewTest(f.api,f.p,f.remote)
+  const result=await pushTest(f.api,f.p,f.remote,plan,()=>true)
+  assert.equal(result.normalized,true)
+  assert.equal(f.writes.length,2)
+  assert.equal(await fs.readFile(path.join(f.p.root,'tests/02'),'utf8'),'7 8\n')
+})
+test('после вставки или перестановки в начале набора Push не дублирует прежний тест',async t=>{
+  const f=await fixture(t)
+  await f.write('01','другой')
+  await f.write('02','old')
+  await assert.rejects(reviewTest(f.api,f.p,f.remote),/порядок|вход/i)
+  assert.deepEqual(f.writes,[])
+})
