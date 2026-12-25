@@ -230,7 +230,7 @@ function request(action:string,version?:string):RequestData {
   const translated=action==='reviewPush'?Array.from(details.querySelectorAll<HTMLInputElement>('#languageMine input:checked'),el=>el.value):undefined
   return {draft:draft(),version,choices,selected,translated,auth}
 }
-async function run(action:string,version?:string) {
+async function run(action:string,version?:string,pages?:RequestData['pages']) {
   if(action==='save'&&testsDirty) action='saveTests'
   if(action==='tests'&&testsDirty&&version!=='reset'){openTestPage();return}
   if(testsDirty&&!['saveTests','tests','testPair','testFolder','texPackages','image','attach'].includes(action)){
@@ -258,6 +258,7 @@ async function run(action:string,version?:string) {
   try {
     await autoSaving
     const args=request(action,version)
+    if(pages) args.pages=pages
     if(action==='saveTests') args.sheet=testSheet
     if(unnamedDraft) args.draft.title='Новая задача'
     if(action==='reviewTest'||action==='pushTest'||action==='transfer'||action==='polygon'||action==='download'||action==='push'||action==='pushCommit'||action==='commit'||action==='package') notice('Связь с Polygon…')
@@ -282,6 +283,7 @@ async function run(action:string,version?:string) {
       notice(reply.message)
       return
     }
+    if(reply.kind==='testAudit'){showTestAudit(reply);return}
     if(reply.kind==='testPair'){renderTestPair(reply.id,reply.pair);return}
     if(reply.kind==='tests'){showTestPage(reply,action==='saveTests');return}
     if(reply.kind==='exported'){notice('Архив сохранён в '+reply.path);return}

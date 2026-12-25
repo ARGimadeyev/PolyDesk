@@ -24,9 +24,25 @@ async function stamp(path:string){
   return fileStamp(await fs.lstat(path,{bigint:true}))
 }
 
-async function snapshot(p:Project){
+export function testMetadata(ids:string[],{tests,nodes,groups}:Pick<Awaited<ReturnType<typeof loadTestSet>>,'tests'|'nodes'|'groups'>){
+  return {
+    rows:ids.map((id,i)=>{
+      const el=tests[i]
+      const attr=(name:string)=>el?.getAttribute(name)??''
+      return {id,group:attr('group'),points:attr('points'),sample:['true','1'].includes(attr('sample')),
+        description:attr('description'),method:attr('method')||'manual',cmd:attr('cmd')}
+    }),
+    groups:nodes.map(el=>{
+      const name=el.getAttribute('name')!
+      return {id:name,name,points:el.getAttribute('points')??'',pointsPolicy:el.getAttribute('points-policy')||'each-test',
+        feedbackPolicy:el.getAttribute('feedback-policy')||'complete',dependencies:groups.get(name)!.dependencies}
+    })
+  }
+}
+
+export async function readTestState(p:Project){
   const state=await loadTestSet(p)
-  const {set,names,ids,width,tests,nodes,groups}=state
+  const {set,names,ids,width,tests}=state
   if(ids.some((id,i)=>Number(id)!==i+1||(width&&id!==String(i+1).padStart(width,'0'))))
     throw Error('Проверьте нумерацию входов с единицы и шаблон имён в judging.xml.')
   const inputs=new Set(ids)
@@ -40,24 +56,14 @@ async function snapshot(p:Project){
   for(const name of names.filter(n=>testFile.test(n)).sort()) files.set(name,await stamp(join(dir,name)))
   const sheet:TestSheet={
     revision:hash(JSON.stringify([state.revision,[...files]])),
-    rows:ids.map((id,i)=>{
-      const el=tests[i]
-      const attr=(name:string)=>el?.getAttribute(name)??''
-      return {id,group:attr('group'),points:attr('points'),sample:['true','1'].includes(attr('sample')),
-        description:attr('description'),method:attr('method')||'manual',cmd:attr('cmd')}
-    }),
-    groups:nodes.map(el=>{
-      const name=el.getAttribute('name')!
-      return {id:name,name,points:el.getAttribute('points')??'',pointsPolicy:el.getAttribute('points-policy')||'each-test',
-        feedbackPolicy:el.getAttribute('feedback-policy')||'complete',dependencies:groups.get(name)!.dependencies}
-    })
+    ...testMetadata(ids,state)
   }
   return {...state,sheet,files,dir}
 }
-type Snapshot=Awaited<ReturnType<typeof snapshot>>
+type Snapshot=Awaited<ReturnType<typeof readTestState>>
 
 export async function readTestSheet(p:Project):Promise<TestSheet>{
-  return (await snapshot(p)).sheet
+  return (await readTestState(p)).sheet
 }
 
 function checkIds(items:{id:string}[],known:Set<string>){
@@ -249,7 +255,7 @@ export async function saveTestSheet(p:Project,sheet:TestSheet):Promise<void>{
   if(saving.has(p.root)) throw Error('Дождитесь сохранения набора тестов.')
   saving.add(p.root)
   try {
-    const state=await snapshot(p)
+    const state=await readTestState(p)
     if(state.sheet.revision!==sheet.revision) throw conflict()
     checkSheet(state,sheet)
     await commit(p,state,sheet,updateXml(state,sheet))

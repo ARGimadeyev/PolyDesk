@@ -7,6 +7,7 @@ import {readImage,readResources,saveResources,type Resources} from './resources'
 import {problemTex,previewKey,renderPdf} from './pdf'
 import {entries,installTests,inspectTests,testView,type TestPlan} from './testFiles'
 import {readTestSheet,saveTestSheet,type TestSheet} from './testEditor'
+import {auditTests,packageSnapshot} from './testAudit'
 import {reviewTest,pushTest} from './testPush'
 import {Library} from './library'
 import {Vault} from './vault'
@@ -33,6 +34,7 @@ type Preview = {
 export type Request = {
   draft:Fields & LocalExamples
   version?:string
+  pages?:import('./testFiles').TestPages
   choices?:Choices
   selected?:Key[]
   translated?:string[]
@@ -392,7 +394,7 @@ export class Workspace {
     const count=await api.downloadPackage(plan,out.filePath)
     return {kind:'archive' as const,count,revision:plan.revision}
   }
-  private async importWithTests(api:Polygon,existing?:{project:Project;revision:number|null}){
+  private async importWithTests(api:Polygon,identity:string,existing?:{project:Project;revision:number|null}){
     const plan=await api.packageInfo()
     const remote=await api.read()
     if(plan.revision!==remote.revision||remote.working!==remote.revision||remote.modified!==false)
@@ -409,6 +411,7 @@ export class Workspace {
       const {tests,data,revision,resources}=await readArchive(file)
       if(revision!==remote.revision) throw Error('Ревизия архива не совпадает с задачей.')
       checkImportTests(tests,count)
+      tests.digests=new Map()
       let message='Импортировано тестов: '+count+'.'
       if(!existing){
         if(remote.book) try {
@@ -423,6 +426,12 @@ export class Workspace {
       if(existing){
         ensureDisk(project,await openProject(project.root))
         await installTests(project.root,tests,undefined,true)
+      }
+      try {
+        await this.store.bindTests(project.root,identity,packageSnapshot(tests,remote.revision))
+      } catch {
+        await this.store.bindTests(project.root,identity,null).catch(()=>{})
+        message+=' Не удалось сохранить снимок тестов для сравнения.'
       }
       try {message+=' Исходный пакет: '+await keepPackage(file,project.root,remote.id,remote.revision)+'.'}
       catch {message+=' Не удалось сохранить исходный ZIP. Скачайте его отдельно.'}
@@ -452,7 +461,7 @@ export class Workspace {
           const {base,reason}=await this.store.binding(root,identity)
           if(missing){
             if(!base) throw Error(reason+' Загрузка тестов остановлена.')
-            message=(await this.importWithTests(api,{project,revision:base.revision})).message+' '
+            message=(await this.importWithTests(api,identity,{project,revision:base.revision})).message+' '
             this.auth=session
           }
           if(base&&names.size){
@@ -467,7 +476,7 @@ export class Workspace {
       return this.saved(project,auth.id)
     }
     const {api,identity,session}=this.connect(auth)
-    const {project,remote,message}=await this.importWithTests(api)
+    const {project,remote,message}=await this.importWithTests(api,identity)
     this.auth=session
     this.warning=message
     try {await this.store.bind(project.root,identity,remote.data,remote.working,remote.book)}
@@ -547,6 +556,11 @@ export class Workspace {
       this.draftId=await this.store.writeDraft(this.draftId,request.draft)
       return {kind:'drafted' as const}
     }
+    if(action==='checkTests'){
+      if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')
+      const result=await auditTests(p,request.draft.examples??p.data.examples,await this.store.testBase(p.root))
+      return {kind:'testAudit' as const,...result}
+    }
     if(action==='testFolder'){
       if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')
       await entries(p.root)
@@ -560,7 +574,7 @@ export class Workspace {
       if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')
       if(action==='testPair'){
         if(!request.version) throw Error('Укажите номер теста.')
-        return {kind:'testPair' as const,id:request.version,pair:await testView(p.root,request.version)}
+        return {kind:'testPair' as const,id:request.version,pair:await testView(p.root,request.version,request.pages)}
       }
       if(action==='saveTests'){
         if(!request.sheet) throw Error('Сначала откройте набор тестов.')
