@@ -196,6 +196,16 @@ export class Storage {
     const ref=await load(join(this.dir,hash(root),'polygon.json'))
     return typeof ref?.identity==='string'?ref.identity.match(/\/([1-9]\d{0,14})$/)?.[1]:undefined
   }
+  async bindTests(root:string,identity:string,snapshot:import('./testAudit').TestSnapshot|null){
+    await store(join(await this.folder(root),'polygon-tests.json'),{identity,snapshot})
+  }
+  async testBase(root:string):Promise<import('./testAudit').TestSnapshot|undefined>{
+    const dir=await this.folder(root)
+    const ref=await load(join(dir,'polygon-tests.json'))
+    if(!ref?.snapshot||!ref.identity) return
+    const binding=await load(join(dir,'polygon.json'))
+    if(binding?.identity===ref.identity) return ref.snapshot
+  }
   async bind(root:string,identity:string,data:Fields,revision?:number|null,book?:import('./book').Book) {
     await store(join(await this.folder(root),'polygon.json'),{identity,data:fields(data),revision,book})
   }

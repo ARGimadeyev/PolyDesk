@@ -26,6 +26,10 @@ async function test() {
     await page.locator('#text').fill('Подсказка')
     await page.locator('#examples').click()
     await page.getByLabel('Вывод 1',{exact:true}).fill('Новый ответ')
+    await page.locator('#addExample').click()
+    await page.getByLabel('Ввод 2',{exact:true}).fill('12345')
+    await page.getByLabel('Вывод 2',{exact:true}).fill('54321')
+    await page.getByRole('button',{name:'Опустить пример 1'}).click()
     const open = page.getByRole('button',{name:'Предпросмотр'})
     assert.equal(await open.count(),1,'В редакторе нет кнопки предпросмотра')
     const [view] = await Promise.all([app.waitForEvent('window',{timeout:15000}),open.click()])
@@ -63,6 +67,7 @@ async function test() {
     if(process.env.POLYDESK_COMPARE) {
       const content=require('node:child_process').execFileSync('pdftotext',['-layout',target,'-'],{encoding:'utf8'})
       for(const token of ['Новая сумма с правкой','1.234','512','Условие','Подсказка','Новый ответ']) assert.ok(content.includes(token),token)
+      assert.match(content,/12345\s+54321[\s\S]+Новый ответ/)
     }
     if(process.env.PREVIEW_PDF) await fs.copyFile(target,process.env.PREVIEW_PDF)
     await fs.writeFile(target,'Исходный документ')

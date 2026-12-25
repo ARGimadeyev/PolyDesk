@@ -54,6 +54,11 @@ export async function loadTestSet(p:Project){
   const ids=inputIds(names)
   const stored=names.includes('judging.xml')?await readJudging(p.root):undefined
   const node=stored?.node??initialJudging(p,ids)
+  const revision=hash(JSON.stringify([p.root,stored?.xml,ids]))
+  return {original:stored?.xml,revision,ids,names,...parseTestSet(node,ids)}
+}
+
+export function parseTestSet(node:Element,ids:string[]){
   const sets=children(node,'testset')
   if(sets.length!==1) throw Error('Для редактирования групп нужен один набор в judging.xml.')
   const set=sets[0]
@@ -83,8 +88,7 @@ export async function loadTestSet(p:Project){
     group.tests.push(files.get(key)??key+' (нет файла)')
     refs.push(el)
   })
-  const revision=hash(JSON.stringify([p.root,stored?.xml,ids]))
-  return {original:stored?.xml,set,container,nodes,refs,groups,revision,tests,ids,width,names}
+  return {set,container,nodes,refs,groups,tests,width}
 }
 
 export async function readGroups(p:Project){

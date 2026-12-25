@@ -156,3 +156,113 @@ test('откат дозагрузки не удаляет появившиеся
   assert.equal(await fs.readFile(join(dir,'01'),'utf8'),'IDE')
   assert.equal(await fs.readFile(join(dir,'01.a'),'utf8'),'answer')
 })
+
+test('сверка набора после перезапуска отличает правки IDE от обновления базы условия',async t=>{
+  const {workspace,download,root,file}=await setup(t)
+  const xml=await fs.readFile('docs/examples/judging.xml','utf8')
+  await makeArchive(file,'<problem revision="7">'+xml+'</problem>',{
+    'tests/01.a':'НЕ ВЫВОД ДЛЯ УСЛОВИЯ','tests/02':'secret','tests/02.a':'ok'
+  })
+  const {data}=await download()
+  const restarted=new Workspace({},()=>true)
+  restarted.project=await require('../dist/project').openProject(root)
+  const check=()=>restarted.handle('checkTests',{draft:data})
+  const before=await check()
+  assert.equal(before.revision,7)
+  assert.deepEqual(before.differences,[])
+  assert.deepEqual(before.warnings,[])
+  assert.deepEqual(before.samples,['01'])
+  assert.doesNotMatch(JSON.stringify(before),/secret|НЕ ВЫВОД/)
+  await workspace.store.bind(root,'key/5',data,8)
+  const dir=join(root,'tests')
+  await fs.writeFile(join(dir,'01'),'secret')
+  await fs.writeFile(join(dir,'02'),'1 2\n')
+  await fs.unlink(join(dir,'02.a'))
+  await fs.writeFile(join(dir,'01.a'),'3')
+  await fs.writeFile(join(dir,'judging.xml'),xml.replace('method="manual" group="B"','method="generated" cmd="gen" group="B"').replace('feedback-policy="complete"','feedback-policy="none"'))
+  const after=await check()
+  assert.equal(after.revision,7)
+  assert.match(after.differences.join('\n'),/01.*02/)
+  assert.match(after.differences.join('\n'),/01\.a/)
+  assert.match(after.differences.join('\n'),/02\.a/)
+  assert.match(after.differences.join('\n'),/Параметры теста 02/)
+  assert.match(after.differences.join('\n'),/Группа A/)
+  assert.match(after.warnings.join('\n'),/Пример 1.*01/)
+  assert.doesNotMatch(JSON.stringify(after),/secret|НЕ ВЫВОД/)
+  assert.equal(await fs.readFile(join(dir,'01'),'utf8'),'secret')
+  await workspace.store.bind(root,'other/5',data,7)
+  assert.equal((await check()).revision,undefined)
+})
+
+test('проверка без привязки различает пустые и отсутствующие файлы и сверяет только открытые входы',async t=>{
+  const {workspace,root,remote}=await setup(t)
+  workspace.project=await createProject(root,remote.data)
+  const dir=join(root,'tests')
+  await fs.mkdir(dir)
+  await fs.copyFile('docs/examples/judging.xml',join(dir,'judging.xml'))
+  await fs.writeFile(join(dir,'01'),'1 2\r\n')
+  await fs.writeFile(join(dir,'01.a'),'')
+  await fs.writeFile(join(dir,'02'),'')
+  const draft={...remote.data,examples:[{input:'1 2\n',output:'другой вывод'}]}
+  const check=()=>workspace.handle('checkTests',{draft})
+  const result=await check()
+  assert.equal(result.revision,undefined)
+  assert.deepEqual(result.samples,['01'])
+  assert.deepEqual(result.warnings,['Пустые входы: 02','Нет ответов: 02','Пустые ответы: 01.a'])
+  draft.examples.push({input:'',output:''})
+  assert.match((await check()).warnings.join('\n'),/отмечено.*1.*условии.*2/i)
+  await fs.writeFile(join(dir,'02'),'x'.repeat(65536)+'!\n')
+  await fs.writeFile(join(dir,'02.a'),'ok')
+  await fs.writeFile(join(dir,'judging.xml'),'<judging>')
+  await assert.rejects(check(),/judging.xml/)
+})
+
+test('после перестановки, удаления и перезапуска история возвращает пары и их служебные поля',async t=>{
+  const {workspace,root,remote}=await setup(t)
+  const examples=[{input:'11',output:'111',info:{id:1}},{input:'22',output:'222',info:{id:2}}]
+  const original={...remote.data,examples}
+  workspace.project=await createProject(root,original)
+  const moved={...remote.data,examples:[examples[1],examples[0]],exampleSources:[1,0]}
+  await workspace.handle('save',{draft:moved})
+  const read=async()=>JSON.parse(await fs.readFile(join(root,'problem.json'),'utf8')).examples
+  assert.deepEqual(await read(),moved.examples)
+  const edit={...remote.data,examples:[{input:'33',output:'333'}],exampleSources:[1]}
+  await workspace.handle('save',{draft:edit})
+  assert.deepEqual(await read(),[{input:'33',output:'333',info:{id:1}}])
+  const restarted=new Workspace({},()=>true)
+  restarted.project=await require('../dist/project').openProject(root)
+  const draft={...remote.data,examples:edit.examples,exampleSources:[0]}
+  const {list}=await restarted.handle('history',{draft})
+  const history=await restarted.handle('version',{draft,version:list.at(-1).id})
+  assert.equal(history.additional.length,4)
+  assert.equal((await read()).length,1)
+  await restarted.handle('accept',{draft})
+  assert.deepEqual(await read(),examples)
+})
+
+test('восстановление старого снимка без примеров не стирает новые пары и их поля',async t=>{
+  const {workspace,root,remote}=await setup(t)
+  const examples=[{input:'a',output:'b',tag:'original'}]
+  workspace.project=await createProject(root,{...remote.data,examples})
+  await workspace.store.record(root,{...remote.data,title:'Старая версия'})
+  const draft={...remote.data,examples:[{input:'a',output:'b'}],exampleSources:[0]}
+  const {list}=await workspace.handle('history',{draft})
+  const preview=await workspace.handle('version',{draft,version:list[0].id})
+  assert.deepEqual(preview.additional,[])
+  const restored=await workspace.handle('accept',{draft})
+  assert.equal(restored.data.title,'Старая версия')
+  assert.deepEqual(restored.data.examples,examples)
+})
+
+test('сверка видит потерю XML и правки неизвестных полей даже при совпадении таблицы',async t=>{
+  const {workspace,download,root}=await setup(t)
+  const {data}=await download()
+  const check=async()=>(await workspace.handle('checkTests',{draft:data})).differences
+  const path=join(root,'tests/judging.xml')
+  const original=await fs.readFile(path,'utf8')
+  assert.deepEqual(await check(),[])
+  await fs.writeFile(path,original.replace('<judging','<judging extension="yes"'))
+  assert.match((await check()).join('\n'),/Изменён judging\.xml/)
+  await fs.unlink(path)
+  assert.match((await check()).join('\n'),/Удалён judging\.xml/)
+})

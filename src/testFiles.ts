@@ -2,11 +2,12 @@ import fs = require('node:fs/promises')
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {openPromise} from 'yauzl'
+import {createHash} from 'node:crypto'
 import {crc32} from 'node:zlib'
 import {pipeline} from 'node:stream/promises'
 import {DOMParser,XMLSerializer,type Element} from '@xmldom/xmldom'
 
-export type TestPlan={path:string;files:Map<string,{size:number;crc:number}>;judging?:string}
+export type TestPlan={path:string;files:Map<string,{size:number;crc:number}>;judging?:string;digests?:Map<string,string>}
 export const testFile=/^\d{1,12}(?:\.a)?$/
 export const testGuide=[
   '# Тесты задачи','',
@@ -45,21 +46,44 @@ export function inputIds(names:string[]){
 export async function testList(root:string){
   return inputIds(await entries(root))
 }
-export async function testView(root:string,id:string){
+const pageSize=64*1024
+export type TestPages={input:number;answer:number}
+
+export async function testView(root:string,id:string,pages?:TestPages){
   if(!(await testList(root)).includes(id)) throw Error('Тест не найден.')
-  return readPair(root,id)
+  return readPair(root,id,pages)
 }
-async function readPair(root:string,id:string){
-  async function peek(file:string){
+async function readPair(root:string,id:string,requested:TestPages={input:0,answer:0}){
+  if(!requested||[requested.input,requested.answer].some(n=>!Number.isSafeInteger(n)||n<0||!Number.isSafeInteger(n*pageSize)))
+    throw Error('Неверный номер страницы.')
+  async function peek(file:string,index:number){
     const handle=await fs.open(join(root,'tests',file),'r')
     try {
-      const buf=Buffer.alloc(65537)
-      const {bytesRead}=await handle.read(buf)
-      return {text:buf.toString('utf8',0,Math.min(bytesRead,65536)),truncated:bytesRead>65536}
+      const {size,mtimeMs}=await handle.stat()
+      const pages=Math.max(1,Math.ceil(size/pageSize))
+      const page=Math.min(index,pages-1)
+      const start=page*pageSize,end=Math.min(size,start+pageSize)
+      // Both adjacent pages round the same boundary back to the UTF-8 lead byte.
+      const offset=Math.max(0,start-3)
+      const buf=Buffer.allocUnsafe(Math.min(size,end+1)-offset)
+      const changed=()=>Error('Файл '+file+' изменился во время чтения. Обновите вкладку.')
+      for(let pos=0;pos<buf.length;){
+        const {bytesRead}=await handle.read(buf,pos,buf.length-pos,offset+pos)
+        if(!bytesRead) throw changed()
+        pos+=bytesRead
+      }
+      const after=await handle.stat()
+      if(after.size!==size||after.mtimeMs!==mtimeMs) throw changed()
+      function boundary(byte:number){
+        let i=byte-offset
+        if(byte!==size) while(i>0&&i>byte-offset-3&&(buf[i]&0xc0)===0x80) i--
+        return i
+      }
+      return {text:buf.toString('utf8',boundary(start),boundary(end)),page,pages,truncated:end<size}
     } finally {await handle.close()}
   }
-  const input=await peek(id)
-  const answer=await peek(id+'.a').catch(e=>{if(e.code!=='ENOENT') throw e;return null})
+  const input=await peek(id,requested.input)
+  const answer=await peek(id+'.a',requested.answer).catch(e=>{if(e.code!=='ENOENT') throw e;return null})
   return {input,answer}
 }
 
@@ -215,18 +239,21 @@ export async function installTests(root:string,plan?:TestPlan,source?:string,fil
         const stream=await zip.openReadStreamPromise(entry)
         const handle=await fs.open(join(dir,name),'wx')
         written.push(name)
+        const digest=plan.digests&&createHash('sha256')
         let size=0,crc=0
         try {
           await pipeline(stream,async function*(chunks){
             for await(const chunk of chunks){
               size+=chunk.length
               if(size>expected.size) throw Error('Неверный размер теста '+name)
+              digest?.update(chunk)
               crc=crc32(chunk,crc)
               yield chunk
             }
           },handle.createWriteStream())
         } finally {await handle.close()}
         if(size!==expected.size||crc!==expected.crc) throw Error('Повреждён тест '+name)
+        if(digest) plan.digests!.set(name,digest.digest('hex'))
         pending.delete(name)
       }
       if(pending.size) throw Error('В ZIP пропали тесты.')

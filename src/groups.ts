@@ -30,6 +30,8 @@ function touchTests(redraw=false){
   testsDirty=true
   notice('')
   if(redraw) drawTests()
+  field('checkTests').disabled=true
+  byId('testAudit')?.remove()
   byId('resetTests').textContent='Отменить правки'
   byId('sheetStatus').textContent='Изменения попадут в файлы при сохранении'
   update()
@@ -107,6 +109,7 @@ function drawTests(){
   const tabs=add(top,'nav','')
   testButton(tabs,'Тесты · '+(sheet?.rows.length??data.ids.length),()=>{groupMode=false;drawTests()},'backToTests').classList.toggle('selected',!groupMode)
   if(sheet) testButton(tabs,'Группы · '+sheet.groups.length,()=>{groupMode=true;drawTests()},'testGroups').classList.toggle('selected',groupMode)
+  testButton(top,'Проверить набор',()=>run('checkTests'),'checkTests').disabled=testsDirty||!sheet
   testButton(top,'Открыть папку',()=>run('testFolder'),'openTestFolder')
   testButton(top,testsDirty?'Отменить правки':'Обновить',()=>run('tests','reset'),'resetTests')
   const status=add(page,'div',testsDirty?'Изменения попадут в файлы при сохранении':'Входы и ответы редактируются в файлах. После правок в IDE нажмите «Обновить».')
@@ -129,6 +132,23 @@ function drawTests(){
   const grid=page.querySelector('.sheetScroll')
   if(grid) grid.scrollTop=scroll
 }
+function showTestAudit(result:Extract<Reply,{kind:'testAudit'}>){
+  byId('testAudit')?.remove()
+  const box=document.createElement('section')
+  box.id='testAudit'
+  box.className='testWarnings'
+  box.setAttribute('role','status')
+  const bar=add(box,'div','')
+  bar.className='sheetBar'
+  add(bar,'b','Проверено тестов: '+result.count)
+  testButton(bar,'Закрыть отчёт',()=>box.remove())
+  for(const warning of result.warnings) add(box,'div',warning).className='danger'
+  if(result.samples.length) add(box,'div','Входы по порядку примеров в XML: '+result.samples.join(', ')+'. Вывод условия и .a проверяются отдельно вручную.')
+  add(box,'div',result.revision===undefined?'Нет снимка импорта по ID. Проверены локальные файлы.':
+    'Изменения относительно пакета r'+result.revision+': '+result.differences.length+'.')
+  for(const line of result.differences) add(box,'div',line)
+  byId('sheetStatus').after(box)
+}
 function renderTestPair(id:string,pair:NonNullable<TestData['pair']>){
   const preview=byId('pairPreview')
   const data=testData!
@@ -141,9 +161,35 @@ function renderTestPair(id:string,pair:NonNullable<TestData['pair']>){
   add(bar,'span','Просмотр файлов до сохранения · tests/'+id+' и '+id+'.a')
   const cols=add(preview,'div','')
   cols.className='fileColumns'
-  for(const [label,file] of [['Ввод',pair.input],['Ответ',pair.answer]] as const){
+  for(const [key,label] of [['input','Ввод'],['answer','Ответ']] as const){
+    const file=pair[key]
     const col=add(cols,'div','')
-    add(col,'b',label+(file?.truncated?' · первые 64 КиБ':''))
+    const heading=add(col,'div','')
+    heading.className='sheetBar pageControls'
+    add(heading,'b',label)
+    if(file&&file.pages>1){
+      const jump=(page:number)=>run('testPair',id,{input:pair.input.page,answer:pair.answer?.page??0,[key]:page})
+      const arrow=(direction:number)=>{
+        const target=file.page+direction
+        const button=testButton(heading,direction<0?'←':'→',()=>jump(target))
+        button.title=label+': '+(direction<0?'предыдущая':'следующая')+' страница'
+        button.setAttribute('aria-label',button.title)
+        button.disabled=target<0||target>=file.pages
+      }
+      arrow(-1)
+      const number=add(heading,'input','')
+      number.type='number'
+      number.min='1'
+      number.max=String(file.pages)
+      number.value=String(file.page+1)
+      number.setAttribute('aria-label',label+': страница')
+      number.onkeydown=e=>{
+        if(e.key==='Enter'&&number.reportValidity()&&number.value) jump(number.valueAsNumber-1)
+      }
+      number.onblur=()=>{number.value=String(file.page+1)}
+      add(heading,'span','из '+file.pages)
+      arrow(1)
+    }
     add(col,'pre',file?file.text||'⟨пустой файл⟩':'Файл ответа отсутствует').className='testText'
   }
 }
