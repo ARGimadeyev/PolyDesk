@@ -1,6 +1,8 @@
+import {lossless} from './lossless'
 import fs = require('node:fs/promises')
 import {join,dirname} from 'node:path'
 import {readResources,saveResources,type Resources} from './resources'
+import {installMaterials} from './materials'
 import {installTests,testGuide,type TestPlan} from './testFiles'
 import {randomUUID} from 'node:crypto'
 import {checkExamples, type LocalExamples, checkFields, checkDraft, parseMeta, type Draft, type Problem} from './model'
@@ -67,12 +69,6 @@ export function examplesChanged(d:LocalExamples, p:Project) {
     input !== old[i].input || output !== old[i].output || (d.exampleSources && d.exampleSources[i] !== i))
 }
 
-// Keep original number tokens in extension fields, including integers outside JS precision.
-function lossless(raw:string) {
-  const native = JSON as JSON & { rawJSON(value:string):unknown }
-  return JSON.parse(raw, (_key, value, context?: {source:string}) =>
-    typeof value === 'number' && context ? native.rawJSON(context.source) : value)
-}
 function previous(source:Project) {
   return lossless(source.original.get(meta)!.replace(/^\uFEFF/, ''))
 }
@@ -142,7 +138,9 @@ export async function createProject(root:string,draft:LocalDraft,source?:Project
       await saveResources(root,images)
       for(const name of images.keys()) created.unshift('statement/resources/'+name)
     }
-    await installTests(root,tests,source?.root)
+    const rollback=await installMaterials(root,tests,source?.root)
+    try {await installTests(root,tests,source?.root)}
+    catch(e){await rollback?.();throw e}
   } catch(e) {
     for(const name of created) {
       const path=join(root,name)

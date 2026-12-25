@@ -120,8 +120,9 @@ export class Polygon {
   }
   async packageInfo() {
     const {readyPackage}=await import('./packages.js')
+    const summary=await this.summary()
     const packages=await this.call('problem.packages',{problemId:this.auth.id})
-    return readyPackage(packages as Parameters<typeof readyPackage>[0],await this.summary())
+    return readyPackage(packages as Parameters<typeof readyPackage>[0],summary)
   }
   async downloadPackage(plan:{id:number;revision:number;type:string},destination:string) {
     const {savePackage}=await import('./packages.js')

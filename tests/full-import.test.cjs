@@ -266,3 +266,172 @@ test('сверка видит потерю XML и правки неизвест�
   await fs.unlink(path)
   assert.match((await check()).join('\n'),/Удалён judging\.xml/)
 })
+
+test('пакет API → IDE → копия → ZIP → папка: роли, исходники, шаблон и вложения не теряются',async t=>{
+  const {download,file,root,folder}=await setup(t)
+  const {openProject}=require('../dist/project')
+  const {exportArchive,readArchive}=require('../dist/archive')
+  const xml='<problem revision="7" short-name="sum" custom="keep"><names><name language="russian" value="Сумма"/></names>'+
+    '<judging><testset name="tests"><time-limit>2000</time-limit><memory-limit>134217728</memory-limit><tests><test method="manual"/></tests></testset></judging>'+
+    '<assets><checker type="testlib"><source path="files/check.cpp"/></checker><solutions><solution tag="main"><source path="solutions/main.cpp" type="cpp.g++17"/></solution></solutions></assets></problem>'
+  const bytes=Buffer.from([0,255,1,6,9,13,10])
+  const inputs={'solutions/main.cpp':'// old','files/check.cpp':'// check\r\n','files/gen.cpp':'// gen',
+    'files/statements.ftl':'% custom\r\n\\begin{document}','files/data/binary.dat':bytes,'tests/sub/02.in':bytes,
+    'statements/russian/problem-properties.json':JSON.stringify({custom:{part:2}})}
+  await makeArchive(file,xml,inputs)
+  const before=await fs.readFile(file)
+  await download()
+  const directory=join(root,'polygon')
+  const index=JSON.parse(await fs.readFile(join(directory,'files.json')))
+  const target=(dir,path)=>join(dir,'polygon','materials',index.files.find(x=>x.path===path).file)
+  inputs['solutions/main.cpp']='// changed in IDE\r\n'
+  await fs.writeFile(target(root,'solutions/main.cpp'),inputs['solutions/main.cpp'])
+  await fs.writeFile(join(directory,'materials','private.txt'),'unlisted')
+  await fs.writeFile(join(root,'tests/01'),'updated')
+  const original=await openProject(root)
+  const copy=await createProject(join(folder,'copy'),{...original.data,timeLimitMs:3000},original)
+  const dest=join(folder,'result.zip')
+  await exportArchive(copy,dest)
+  const next=await readArchive(dest)
+  assert.equal(next.revision,null)
+  assert.equal(next.data.timeLimitMs,3000)
+  const restored=await createProject(join(folder,'restored'),next.data,undefined,next.tests)
+  const second=JSON.parse(await fs.readFile(join(restored.root,'polygon/files.json')))
+  assert.deepEqual(second.properties.russian.custom,{part:2})
+  assert.deepEqual(second.files.map(x=>x.path).sort(),Object.keys(inputs).filter(x=>!x.endsWith('.json')).sort())
+  for(const [path,value] of Object.entries(inputs)){
+    if(path.endsWith('.json')) continue
+    const name=second.files.find(x=>x.path===path).file
+    assert.deepEqual(await fs.readFile(join(restored.root,'polygon/materials',name)),Buffer.from(value))
+  }
+  assert.equal(await fs.readFile(join(restored.root,'tests/01'),'utf8'),'updated')
+  const manifest=await fs.readFile(join(restored.root,'polygon/problem.xml'),'utf8')
+  assert.match(manifest,/custom="keep"/)
+  assert.match(manifest,/solution tag="main".*path="solutions\/main.cpp" type="cpp.g\+\+17"/)
+  assert.match(manifest,/checker type="testlib"/)
+  assert.deepEqual(await fs.readFile(file),before)
+})
+
+test('материалы: подмена файла, пути, ссылки и изменение ZIP не публикуют результат',async t=>{
+  const {download,file,root,folder}=await setup(t)
+  const {readArchive,exportArchive}=require('../dist/archive')
+  const src=await readArchive(file)
+  await download()
+  const project=await require('../dist/project').openProject(root)
+  const manifest=join(root,'polygon/files.json')
+  const index=JSON.parse(await fs.readFile(manifest))
+  const path=join(root,'polygon/materials',index.files[0].file)
+  const out=join(folder,'bad.zip')
+  await fs.unlink(path)
+  await fs.symlink(file,path)
+  await assert.rejects(exportArchive(project,out),/обычный файл/)
+  index.files[0].file='../../problem.json'
+  await fs.writeFile(manifest,JSON.stringify(index))
+  await assert.rejects(exportArchive(project,out),/материал/i)
+  await assert.rejects(fs.stat(out),{code:'ENOENT'})
+  await makeArchive(file,undefined,{'solutions/main.cpp':'// swapped'})
+  const dest=join(folder,'incomplete')
+  await assert.rejects(createProject(dest,src.data,undefined,src.tests),/ZIP/)
+  assert.deepEqual(await fs.readdir(dest),[])
+})
+
+test('сбой дозагрузки не удаляет правки учителя в материалах',async t=>{
+  const {workspace,download,root,remote,api}=await setup(t)
+  await createProject(root,remote.data)
+  await workspace.store.bind(root,'key/5',remote.data,7)
+  const file=join(root,'polygon/materials/000001-main.cpp')
+  const copy=fs.copyFile
+  t.mock.method(fs,'copyFile',async(src,target,...args)=>{
+    if(target===join(root,'tests/01')){
+      await fs.writeFile(file,'IDE')
+      throw Error('Нет места')
+    }
+    return copy(src,target,...args)
+  })
+  await assert.rejects(download(),/Нет места/)
+  assert.equal(await fs.readFile(file,'utf8'),'IDE')
+  await assert.rejects(fs.stat(join(root,'tests')),{code:'ENOENT'})
+})
+
+test('изображение остаётся на исходном пути, большие числа не округляются, старый PDF не выдаётся за новый',async t=>{
+  const {file,root,folder}=await setup(t)
+  const {readArchive,exportArchive}=require('../dist/archive')
+  const image=Buffer.from('89504e470d0a1a0a','hex')
+  await makeArchive(file,undefined,{
+    'statements/.resources/img.png':image,
+    'statements/.pdf/russian/problem.pdf':'%PDF-old',
+    'statements/russian/problem-properties.json':'{"opaque":9007199254740993}'
+  })
+  const src=await readArchive(file)
+  assert.equal(src.skipped,1)
+  const p=await createProject(root,src.data,undefined,src.tests,src.resources)
+  const out=join(folder,'edited.zip')
+  await exportArchive(p,out)
+  const next=await readArchive(out)
+  assert.equal(next.pdf,undefined)
+  assert.deepEqual(next.resources.get('img.png'),image)
+  assert.deepEqual(next.tests.materials.index.images,['statements/.resources/img.png'])
+  assert.match(JSON.stringify(next.tests.materials.index.properties),/9007199254740993/)
+})
+
+test('дозагрузка берёт даже неиспользуемое изображение из ZIP и не подменяет локальное',async t=>{
+  const {workspace,download,root,remote,file,folder}=await setup(t)
+  const {readArchive,exportArchive}=require('../dist/archive')
+  const project=await createProject(root,remote.data)
+  await workspace.store.bind(root,'key/5',remote.data,7)
+  const image=Buffer.from('89504e470d0a1a0a','hex')
+  await makeArchive(file,undefined,{'statements/.resources/logo.png':image})
+  const dir=join(root,'statement/resources'),logo=join(dir,'logo.png')
+  await fs.mkdir(dir)
+  const local=Buffer.concat([image,Buffer.from('IDE')])
+  await fs.writeFile(logo,local)
+  await assert.rejects(download(),/logo.png/)
+  assert.deepEqual(await fs.readFile(logo),local)
+  await assert.rejects(fs.stat(join(root,'polygon')),{code:'ENOENT'})
+  await fs.unlink(logo)
+  await download()
+  const dest=join(folder,'result.zip')
+  await exportArchive(project,dest)
+  assert.deepEqual((await readArchive(dest)).resources.get('logo.png'),image)
+})
+
+test('вложенные пары без числовых строк сохраняют judging и служебные поля примеров',async t=>{
+  const {file,root,folder}=await setup(t)
+  const {readArchive,exportArchive}=require('../dist/archive')
+  const {ZipFile}=require('yazl')
+  const zip=new ZipFile()
+  zip.addBuffer(Buffer.from('<problem><judging custom="yes"><testset name="tests"><time-limit>2000</time-limit><memory-limit>134217728</memory-limit><input-path-pattern>tests/sub/%02d.in</input-path-pattern></testset></judging></problem>'),'problem.xml')
+  zip.addBuffer(Buffer.from('1 2'),'tests/sub/01.in')
+  zip.addBuffer(Buffer.from('old'),'statements/russian/tutorial.html')
+  zip.addBuffer(Buffer.from(JSON.stringify({name:'Sum',legend:'Test',sampleTests:[{input:'a',output:'b',custom:'keep'}]})),'statements/russian/problem-properties.json')
+  zip.end()
+  await require('node:stream/promises').pipeline(zip.outputStream,require('node:fs').createWriteStream(file))
+  const src=await readArchive(file)
+  const p=await createProject(root,src.data,undefined,src.tests)
+  const dest=join(folder,'edited.zip')
+  await exportArchive(p,dest)
+  const next=await readArchive(dest)
+  assert.match(next.tests.judging,/custom="yes"/)
+  assert.match(next.tests.judging,/tests\/sub\/%02d.in/)
+  assert.equal(next.data.examples[0].custom,'keep')
+  assert.deepEqual([...next.tests.materials.entries.keys()],['tests/sub/01.in'])
+})
+
+test('подмена исходника ссылкой после проверки не попадает в ZIP',async t=>{
+  const {download,root,folder,file}=await setup(t)
+  const {exportArchive}=require('../dist/archive')
+  await download()
+  const project=await require('../dist/project').openProject(root)
+  const source=join(root,'polygon/materials/000001-main.cpp')
+  const open=fs.open
+  t.mock.method(fs,'open',async(path,...args)=>{
+    if(path.endsWith('.tmp')){
+      await fs.unlink(source)
+      await fs.symlink(file,source)
+    }
+    return open(path,...args)
+  })
+  const dest=join(folder,'swapped.zip')
+  await assert.rejects(exportArchive(project,dest),/файл|изменил/i)
+  await assert.rejects(fs.stat(dest),{code:'ENOENT'})
+})

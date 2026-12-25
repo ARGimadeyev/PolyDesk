@@ -1,13 +1,12 @@
 import fs = require('node:fs/promises')
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
-import {openPromise} from 'yauzl'
-import {createHash} from 'node:crypto'
-import {crc32} from 'node:zlib'
-import {pipeline} from 'node:stream/promises'
+import {CreatedFiles} from './createdFiles'
+import {extractFiles,type EntryInfo,type Target} from './zipEntries'
+import type {MaterialPlan} from './materials'
 import {DOMParser,XMLSerializer,type Element} from '@xmldom/xmldom'
 
-export type TestPlan={path:string;files:Map<string,{size:number;crc:number}>;judging?:string;digests?:Map<string,string>}
+export type TestPlan={path:string;files:Map<string,EntryInfo>;materials?:MaterialPlan;judging?:string;digests?:Map<string,string>}
 export const testFile=/^\d{1,12}(?:\.a)?$/
 export const testGuide=[
   '# Тесты задачи','',
@@ -214,52 +213,27 @@ export async function installTests(root:string,plan?:TestPlan,source?:string,fil
   const dir=join(root,'tests')
   if(fillMissing&&plan) return fillTests(root,plan)
   await fs.mkdir(dir)
-  const written:string[]=[]
+  const written=new CreatedFiles()
   async function write(name:string,value:string){
-    await fs.writeFile(join(dir,name),value,{flag:'wx'})
-    written.push(name)
+    await written.write(join(dir,name),value)
   }
   try {
     if(source) for(const name of copy){
       await fs.copyFile(join(source,'tests',name),join(dir,name),fs.constants.COPYFILE_EXCL)
-      written.push(name)
+      await written.track(join(dir,name))
     }
     if(!copy.includes('README.md')) await write('README.md',testGuide)
     if(plan?.judging) await write('judging.xml',plan.judging)
     if(!plan?.files.size) return
-    const zip=await openPromise(plan.path,{strictFileNames:true,autoClose:false})
-    const pending=new Map(plan.files)
-    try {
-      for await(const entry of zip.eachEntry()){
-        if(!entry.fileName.startsWith('tests/')) continue
-        const name=entry.fileName.slice(6)
-        const expected=pending.get(name)
-        if(!testFile.test(name)||!expected) continue
-        if(expected.size!==entry.uncompressedSize||expected.crc!==entry.crc32) throw Error('ZIP изменился после просмотра.')
-        const stream=await zip.openReadStreamPromise(entry)
-        const handle=await fs.open(join(dir,name),'wx')
-        written.push(name)
-        const digest=plan.digests&&createHash('sha256')
-        let size=0,crc=0
-        try {
-          await pipeline(stream,async function*(chunks){
-            for await(const chunk of chunks){
-              size+=chunk.length
-              if(size>expected.size) throw Error('Неверный размер теста '+name)
-              digest?.update(chunk)
-              crc=crc32(chunk,crc)
-              yield chunk
-            }
-          },handle.createWriteStream())
-        } finally {await handle.close()}
-        if(size!==expected.size||crc!==expected.crc) throw Error('Повреждён тест '+name)
-        if(digest) plan.digests!.set(name,digest.digest('hex'))
-        pending.delete(name)
-      }
-      if(pending.size) throw Error('В ZIP пропали тесты.')
-    } finally {zip.close()}
+    const targets=new Map<string,Target>()
+    for(const [name,info] of plan.files){
+      if(!testFile.test(name)) throw Error('Неверное имя теста.')
+      targets.set('tests/'+name,{...info,path:join(dir,name),
+        onDigest:plan.digests?(value:string)=>plan.digests!.set(name,value):undefined})
+    }
+    await extractFiles(plan.path,targets,written)
   } catch(e) {
-    for(const name of written) await fs.unlink(join(dir,name)).catch(()=>{})
+    await written.rollback()
     await fs.rmdir(dir).catch(()=>{})
     throw e
   }
