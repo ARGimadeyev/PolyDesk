@@ -2,6 +2,7 @@ const assert=require('node:assert/strict')
 const fs=require('node:fs/promises')
 const path=require('node:path')
 const {launch}=require('./launch.cjs')
+const {makeArchive}=require('./archive.cjs')
 const {openProject}=require('../dist/project')
 const {renderPdf}=require('../dist/pdf')
 async function test(){
@@ -14,7 +15,10 @@ async function test(){
   const root=path.join(tasks,'polygon-123')
   const dir=path.join(root,'statement/resources')
   try {
-    await app.evaluate(({dialog},{image,file})=>{
+    const archive=path.join(tasks,'cubes.zip')
+    await fs.mkdir(tasks,{recursive:true})
+    await makeArchive(archive,'<problem revision="3"><judging><testset name="tests"><time-limit>1000</time-limit><memory-limit>134217728</memory-limit></testset></judging></problem>')
+    await app.evaluate(({dialog},{image,file,zip})=>{
       const bytes=Buffer.from(image,'base64')
       const resource=new Map([['diagram.png',bytes]])
       const russian={name:'Рисунок',legend:'Найдите число кубиков на рисунке.\n\\includegraphics[width=2cm]{diagram.png}',input:'Одно число.',output:'Выведите ответ.'}
@@ -30,6 +34,8 @@ async function test(){
         const ok=result=>Response.json({status:'OK',result})
         switch(method){
           case 'problems.list':return ok([{id:123,name:'cubes',owner:'demo',revision,workingCopyRevision:revision,accessType:'WRITE',modified}])
+          case 'problem.packages':return ok([{id:1,revision:3,type:'linux',state:'READY'}])
+          case 'problem.package':return new Response(Buffer.from(zip,'base64'))
           case 'problem.files':return ok({resourceFiles:[{name:'statements.ftl'}]})
           case 'problem.viewFile':
             if(name!=='statements.ftl'||body.get('type')!=='resource') throw Error('template')
@@ -63,7 +69,7 @@ async function test(){
           default:throw Error(method)
         }
       }
-    },{image:png.toString('base64'),file:path.resolve('src/polydesk.png')})
+    },{image:png.toString('base64'),file:path.resolve('src/polydesk.png'),zip:(await fs.readFile(archive)).toString('base64')})
     await click('tasks')
     await click('transfer')
     await at('problemId').fill('123')
@@ -71,6 +77,8 @@ async function test(){
     await at('secret').fill('secret')
     await click('download')
     const diagram=path.join(dir,'diagram.png')
+    assert.equal(await fs.readFile(path.join(root,'tests/01'),'utf8'),'1 2\n')
+    await assert.rejects(fs.stat(path.join(root,'tests/01.a')),{code:'ENOENT'})
     assert.deepEqual(await fs.readFile(diagram),png)
     assert.deepEqual((await openProject(root)).data.book.packages,['booktabs'])
     await fs.unlink(diagram)

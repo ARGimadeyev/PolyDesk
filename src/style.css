@@ -144,18 +144,6 @@ nav { flex:none; flex-wrap:wrap; align-items:center; row-gap:0; column-gap:clamp
 
 .testWarnings { max-height:18vh; overflow:auto; overflow-wrap:anywhere; line-height:1.5; margin-top:6px }
 .testText { white-space:pre-wrap; overflow-wrap:anywhere; max-height:23vh; overflow:auto; background:var(--panel); padding:12px; border-radius:8px; margin:4px 0 14px }
-.testTools { display:flex; align-items:center; gap:12px; margin:6px 0 10px; color:var(--success); overflow-wrap:anywhere }
-.testTools select,.groupForm input { font:inherit; border:1px solid var(--border); padding:8px 12px; border-radius:7px; color:var(--ink); background:var(--surface) }
-.testTools button,.groupTable button { padding:8px 12px; color:var(--accent); background:var(--panel) }
-.groupForm { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin:12px 0 8px }
-.groupForm label { width:100%; color:var(--secondary); font-weight:550; overflow-wrap:anywhere }
-.groupForm input { flex:1; min-width:130px }
-.groupTable { width:100%; border-collapse:collapse; margin-top:18px; text-align:left; font-variant-numeric:tabular-nums }
-.groupTable :is(td,th) { padding:9px 10px; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
-.groupTable thead { background:var(--panel); color:var(--secondary); font-size:13px }
-.groupTable td:last-child { width:1%; padding-right:0 }
-.groupTable button { background:none; font-size:13px }
-.groupRow:hover { background:var(--subtle) }
 
 #cloud { color:var(--accent) }
 .actions:has(#transfer:not([hidden])) { justify-content:flex-start; gap:5px }
@@ -187,11 +175,47 @@ footer { padding:7px 14px; gap:10px }
   #editor { min-height:150px }
   .compact { gap:9px; padding:15px }
 }
-#auth .importTests { display:flex; gap:9px; margin-top:16px }
-#auth #withTests { flex:none; width:17px; height:17px; appearance:auto; padding:0; accent-color:var(--accent) }
 
 #packagesDialog { width:min(520px,94vw); overflow:auto }
 #packageList { margin:0; padding:4px 0; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; overflow:auto; min-height:110px }
 #packageList label { justify-content:flex-start; font-size:14px; cursor:pointer; overflow-wrap:anywhere }
 #packageList input { width:16px; height:16px; flex:none; margin:0; appearance:auto; accent-color:var(--accent) }
 #packageList .unsupported { grid-column:1/-1; color:var(--warning) }
+
+/* Test set workspace */
+#testPage { max-width:none; padding:20px clamp(16px,2.4vw,36px); gap:12px; overflow:auto }
+#testPage :is(input:not([type=checkbox]),select) { border:1px solid var(--border); background:var(--surface); color:var(--ink); font:inherit; border-radius:6px; padding:6px 8px; min-width:0 }
+#testPage input[type=checkbox] { width:16px; height:16px; margin:0; vertical-align:middle; cursor:pointer; flex:none }
+#testPage label { display:inline-flex; align-items:center; gap:5px; margin-right:6px; overflow-wrap:anywhere }
+.sheetTop,.sheetBar,.rowActions { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.sheetTop { border-bottom:1px solid var(--line); padding-bottom:0 }
+.sheetTop nav { margin:0 auto -1px 0; border:none; font-size:17px }
+.sheetTop>button,.sheetBar button { padding:7px 12px }
+.sheetTop>button,.sheetBar button:not(.primary),.sheetScroll button { color:var(--accent); background:var(--panel) }
+#sheetStatus,.fileColumns b,#pairPreview .sheetBar { font-size:13px; color:var(--muted) }
+#testPage .sheetScroll { overflow:auto; min-height:130px; flex:1; border:1px solid var(--line); border-radius:9px; scrollbar-width:thin }
+.sheetScroll table { border-spacing:0; width:100%; font-size:13px; text-align:left; font-variant-numeric:tabular-nums }
+.sheetScroll thead { position:sticky; top:0; z-index:1; background:var(--panel); color:var(--secondary) }
+.sheetScroll :is(td,th) { padding:8px; border-bottom:1px solid var(--line); overflow-wrap:anywhere }
+.sheetScroll thead th { white-space:nowrap; font-weight:550 }
+.sheetScroll tr:last-child td,.sheetScroll tbody tr:last-child th { border-bottom:none }
+.sheetScroll tbody tr:hover { background:var(--subtle) }
+.sheetScroll tbody tr:has(>td:first-child input:checked) { background:var(--info) }
+.sheetScroll input:not([type=checkbox]) { width:100% }
+.sheetScroll select { width:100%; max-width:165px }
+#testPage .score { width:72px; min-width:62px; font-variant-numeric:tabular-nums }
+.sheetScroll button { padding:5px 8px; font-size:13px; border-radius:5px }
+.rowActions { flex-wrap:nowrap; gap:3px }
+.rowActions button { min-width:28px; justify-content:center; font-size:16px; padding:2px 6px }
+#testPage .rowDetail input:first-of-type,.groupForm input { flex:1; min-width:130px }
+.groupForm input { max-width:310px }
+.groupRow th button { background:transparent; padding:4px 0; font-size:12px }
+.groupRow td:nth-child(2) { min-width:75px; max-width:180px }
+#testPage .danger { color:var(--danger) }
+#pairPreview { flex:none }
+.fileColumns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px; margin-top:7px }
+.fileColumns .testText { height:clamp(54px,10vh,120px); margin-bottom:0; font:13px/1.45 monospace }
+@media(max-height:700px) {
+  #testPage { padding-block:10px; gap:7px }
+  .fileColumns .testText { height:54px }
+}

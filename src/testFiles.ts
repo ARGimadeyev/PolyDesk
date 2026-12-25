@@ -1,5 +1,6 @@
 import fs = require('node:fs/promises')
 import {join} from 'node:path'
+import {tmpdir} from 'node:os'
 import {openPromise} from 'yauzl'
 import {crc32} from 'node:zlib'
 import {pipeline} from 'node:stream/promises'
@@ -15,7 +16,10 @@ export const testGuide=[
   'В judging.xml из Polygon порядок элементов test соответствует номерам, начиная с 1.',
   'Атрибут group ссылается на group name, dependency задаёт зависимость. cmd — исходная команда генерации.',
   'Имя группы должно быть уникальным. При замене A на B поменяйте также test group="A" и dependency group="A" на group="B".',
-  'В «Тесты» → «Группы» можно создать пустую группу или переименовать её вместе со ссылками.',
+  'В «Тесты» → «Группы» меняются баллы, правила и зависимости. Порядок тестов задаётся в «Тесты».',
+  'Перед перестановкой сохраните файлы в IDE. Вместе с номером входа поменяется номер ответа.',
+  'После добавления теста сохраните набор, заполните пустой вход в IDE и нажмите «Обновить».',
+  'Исключённые пары остаются в подпапках excluded-… и не попадают в экспорт.',
   'При правке входа с method="generated" обновите и способ генерации перед переносом на сайт.',
   'Приложение не запускает команды и не пересчитывает ответы. ZIP переносит файлы и XML без запуска.',
   ''
@@ -147,11 +151,44 @@ export async function inspectTests(root:string,selected?:string){
   return {ids,id,warnings,pair:id?await readPair(root,id):undefined}
 }
 
+// Validate the full archive in isolation before adding files to a teacher's existing folder.
+async function fillTests(root:string,plan:TestPlan){
+  const temp=await fs.mkdtemp(join(tmpdir(),'polydesk-fill-'))
+  const written=new Map<string,string>()
+  const dir=join(root,'tests')
+  let created=false
+  async function stamp(path:string){
+    const s=await fs.lstat(path,{bigint:true})
+    return [s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join('/')
+  }
+  try {
+    await installTests(temp,plan)
+    await entries(root)
+    try {await fs.mkdir(dir);created=true}
+    catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST') throw e}
+    const local=await entries(root)
+    if(local.some(name=>name!=='README.md')) throw Error('В папке tests уже появились данные. Проверьте локальные изменения.')
+    for(const name of (await entries(temp)).sort()){
+      if(local.includes(name)) continue
+      const path=join(dir,name)
+      await fs.copyFile(join(temp,'tests',name),path,fs.constants.COPYFILE_EXCL)
+      written.set(path,await stamp(path))
+    }
+    for(const [path,before] of written) if(await stamp(path)!==before) throw Error('Папка тестов изменилась во время импорта.')
+  } catch(e) {
+    for(const [path,before] of written)
+      if(await stamp(path).catch(()=>null)===before) await fs.unlink(path).catch(()=>{})
+    if(created) await fs.rmdir(dir).catch(()=>{})
+    throw e
+  } finally {await fs.rm(temp,{recursive:true,force:true})}
+}
+
 // Only create files owned by this import. Roll back those names on any read or CRC error.
-export async function installTests(root:string,plan?:TestPlan,source?:string){
+export async function installTests(root:string,plan?:TestPlan,source?:string,fillMissing=false){
   const copy=source?await entries(source):[]
   if(!plan?.files.size&&!copy.length&&!plan?.judging) return
   const dir=join(root,'tests')
+  if(fillMissing&&plan) return fillTests(root,plan)
   await fs.mkdir(dir)
   const written:string[]=[]
   async function write(name:string,value:string){

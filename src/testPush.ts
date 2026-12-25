@@ -6,7 +6,7 @@ import {loadTestSet} from './testGroups'
 import type {Project} from './project'
 
 type Api=Pick<Polygon,'summary'|'call'>
-type Test={index:number;manual:boolean;group?:string;useInStatements:boolean;inputBase64?:string}
+type Test={index:number;manual:boolean;scriptLine?:string;group?:string;useInStatements:boolean;inputBase64?:string}
 type Group={name:string;pointsPolicy:string;feedbackPolicy:string;dependencies:string[]}
 const params=(remote:Remote)=>({problemId:String(remote.id),testset:'tests'})
 
@@ -33,7 +33,25 @@ async function groupList(api:Api,remote:Remote){
   return result
 }
 
-async function localTest(p:Project,index:number){
+async function checkOrder(p:Project,ids:string[],nodes:Awaited<ReturnType<typeof loadTestSet>>['tests'],previous:Test[]){
+  for(const [i,t] of previous.entries()){
+    const el=nodes[i]
+    const mismatch=()=>Error('Вход или порядок тестов расходится с Polygon с № '+(i+1)+'. Добавление остановлено.')
+    if(!t.manual){
+      if(!t.scriptLine||el?.getAttribute('method')!=='generated'||el.getAttribute('cmd')!==t.scriptLine) throw mismatch()
+      continue
+    }
+    if(!t.inputBase64||el?.getAttribute('method')==='generated') throw mismatch()
+    const file=join(p.root,'tests',ids[i])
+    if((await fs.stat(file)).size>t.inputBase64.length) throw mismatch()
+    const input=await fs.readFile(file)
+    if(input.toString('base64')===t.inputBase64) continue
+    const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(input)
+    if(Buffer.from(text.replace(/\r?\n/g,'\r\n')).toString('base64')!==t.inputBase64) throw mismatch()
+  }
+}
+
+async function localTest(p:Project,index:number,previous:Test[]){
   const {set,tests,ids,width,revision,groups,nodes}=await loadTestSet(p)
   if(set.getAttribute('name')!=='tests'||ids.some((id,i)=>Number(id)!==i+1||
     (width!==undefined&&id!==String(i+1).padStart(width,'0'))))
@@ -45,6 +63,7 @@ async function localTest(p:Project,index:number){
     throw Error('Проверьте test-count и список тестов в judging.xml.')
   if(tests.length&&tests.length!==ids.length)
     throw Error('Сначала согласуйте список test в judging.xml с файлами входов.')
+  await checkOrder(p,ids,tests,previous)
   const test=tests[index-1]
   if(test&&(test.getAttribute('method')!=='manual'||test.hasAttribute('cmd')||
     (test.hasAttribute('sample')&&test.getAttribute('sample')!=='false')))
@@ -77,7 +96,7 @@ export async function reviewTest(api:Api,p:Project,remote:Remote){
   await checkOwner(api,remote)
   const tests=await list(api,remote)
   const index=tests.length+1
-  const local=await localTest(p,index)
+  const local=await localTest(p,index,tests)
   const groups=local.group?await groupList(api,remote):[]
   const create=local.settings&&!groups.some(g=>g.name===local.group)?local.settings:undefined
   if(create){
@@ -95,17 +114,20 @@ async function verify(api:Api,remote:Remote,plan:Plan){
   await checkOwner(api,remote,true)
   const tests=await list(api,remote)
   const test=tests[plan.index-1]
+  // Polygon can normalize LF in a manual input to CRLF. Keep all other bytes significant.
+  const normalized=test?.inputBase64!==Buffer.from(plan.input).toString('base64')
   if(tests.length!==plan.index||!isDeepStrictEqual(tests.slice(0,-1),plan.tests)||
      test.manual!==true||test.useInStatements!==false||
-     (test.group||undefined)!==plan.group||test.inputBase64!==Buffer.from(plan.input).toString('base64'))
+     (test.group||undefined)!==plan.group||
+     (normalized&&test.inputBase64!==Buffer.from(plan.input.replace(/\r?\n/g,'\r\n')).toString('base64')))
     throw Error('Вход или группа не совпали.')
-  if(!plan.group) return
+  if(!plan.group) return {normalized,group:undefined}
   const groups=await groupList(api,remote)
   const group=groups.find(g=>g.name===plan.group)
   if(!group||groups.length!==plan.groups.length+(plan.create?1:0)||
      plan.groups.some(old=>!isDeepStrictEqual(old,groups.find(g=>g.name===old.name))))
     throw Error('Состав групп изменился.')
-  return group
+  return {normalized,group}
 }
 
 function matches(group:Group,expected:Group){
@@ -118,27 +140,29 @@ export async function pushTest(api:Api,p:Project,remote:Remote,plan:Plan,confirm
   if(!isDeepStrictEqual(plan,current)) throw Error('Тест или группа изменились. Сравните заново.')
   const {index,input,group,create}=plan
   const target=params(remote)
-  let saved:Group|undefined
+  let result:Awaited<ReturnType<typeof verify>>
   try {
     await api.call('problem.saveTest',{...target,testIndex:String(index),testInput:input,
       checkExisting:'true',...(group?{testGroup:group}:{})})
-    saved=await verify(api,remote,plan)
+    result=await verify(api,remote,plan)
   } catch {
     throw Error('Не удалось подтвердить добавление теста. Проверьте черновик Polygon и сравните заново. Запись не повторялась.')
   }
-  if(!create||!saved||matches(saved,create)) return
+  const {group:saved,normalized}=result
+  if(!create||!saved||matches(saved,create)) return {normalized}
   const partial='Тест № '+index+' уже добавлен в черновик. '
   if(saved.dependencies.length||!confirmGroup(saved,create))
     throw Error(partial+'Настройки группы не отправлены. Проверьте их на сайте.')
   try {
     const fresh=await verify(api,remote,plan)
-    if(!isDeepStrictEqual(saved,fresh)||!isDeepStrictEqual(await localTest(p,index),{
+    if(!isDeepStrictEqual(result,fresh)||!isDeepStrictEqual(await localTest(p,index,plan.tests),{
       file:plan.file,revision:plan.revision,input,group,settings:plan.settings
     })) throw Error('Группа изменилась.')
     await api.call('problem.saveTestGroup',{...target,group:create.name,pointsPolicy:create.pointsPolicy,
       feedbackPolicy:create.feedbackPolicy,...(create.dependencies.length?{dependencies:create.dependencies.join(',')}:{})})
     const verified=await verify(api,remote,plan)
-    if(!verified||!matches(verified,create)) throw Error('Параметры группы не совпали.')
+    if(!verified.group||verified.normalized!==normalized||!matches(verified.group,create)) throw Error('Параметры группы не совпали.')
+    return {normalized}
   } catch {
     throw Error(partial+'Не удалось подтвердить настройки новой группы. Проверьте их на сайте. Запись не повторялась.')
   }
