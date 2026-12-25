@@ -435,3 +435,167 @@ test('подмена исходника ссылкой после проверк
   await assert.rejects(exportArchive(project,dest),/файл|изменил/i)
   await assert.rejects(fs.stat(dest),{code:'ENOENT'})
 })
+
+test('история набора после перезапуска возвращает XML и двоичные пары, не меняя базу и посторонние файлы',async t=>{
+  const {workspace,download,root}=await setup(t)
+  const {data:draft}=await download()
+  const dir=join(root,'tests')
+  const original=await fs.readFile(join(dir,'judging.xml'))
+  const binary=Buffer.from([0,105,255,13,10])
+  await fs.writeFile(join(dir,'01'),binary)
+  await fs.unlink(join(dir,'01.a'))
+  await fs.writeFile(join(dir,'notes.txt'),'IDE')
+  await fs.writeFile(join(dir,'judging.xml'),original.toString().replace('<judging','<judging custom="yes"'))
+  const {sheet}=await workspace.handle('tests',{draft})
+  sheet.rows[0].sample=true
+  await workspace.handle('saveTests',{draft,sheet})
+  const restarted=new Workspace({},()=>true)
+  restarted.project=await require('../dist/project').openProject(root)
+  const act=(action,version)=>restarted.handle(action,{draft,version})
+  const {list}=await act('testHistory')
+  assert.equal(list.length,2)
+  const before=await restarted.store.testBase(root)
+  const preview=await act('testVersion',list[1].id)
+  assert.deepEqual(preview.changed,['01','judging.xml'])
+  assert.deepEqual(preview.added,['01.a'])
+  assert.deepEqual(await fs.readFile(join(dir,'01')),binary)
+  await act('restoreTests',list[1].id)
+  assert.equal(await fs.readFile(join(dir,'01'),'utf8'),'1 2\n')
+  assert.equal(await fs.readFile(join(dir,'01.a'),'utf8'),'3\r\n')
+  assert.deepEqual(await fs.readFile(join(dir,'judging.xml')),original)
+  assert.deepEqual(await restarted.store.testBase(root),before)
+  assert.equal((await act('testHistory')).list.length,3)
+  assert.deepEqual((await act('testVersion',list[0].id)).removed,['01.a'])
+  await act('restoreTests',list[0].id)
+  assert.deepEqual(await fs.readFile(join(dir,'01')),binary)
+  await assert.rejects(fs.stat(join(dir,'01.a')),{code:'ENOENT'})
+  assert.match(await fs.readFile(join(dir,'judging.xml'),'utf8'),/custom="yes"/)
+  assert.equal(await fs.readFile(join(dir,'notes.txt'),'utf8'),'IDE')
+})
+
+test('история не заменяет правки после сравнения и откатывает сбой второй записи',async t=>{
+  const {workspace,download,root}=await setup(t)
+  const {data:draft}=await download()
+  const act=(action,version)=>workspace.handle(action,{draft,version})
+  const dir=join(root,'tests')
+  const input=join(dir,'01'),answer=join(dir,'01.a')
+  const {list}=await act('checkpointTests')
+  assert.equal(list.length,1)
+  const id=list[0].id
+  await assert.rejects(act('restoreTests',id),/сравн/i)
+  await fs.writeFile(input,'first')
+  await act('testVersion',id)
+  await fs.writeFile(input,'second')
+  await assert.rejects(act('restoreTests',id),/изменил/i)
+  assert.equal(await fs.readFile(input,'utf8'),'second')
+  await fs.writeFile(answer,'new')
+  await act('testVersion',id)
+  const copy=fs.copyFile
+  let failed=false
+  t.mock.method(fs,'copyFile',async(src,target,...args)=>{
+    if(!failed&&target===answer){failed=true;throw Error('Нет места')}
+    return copy(src,target,...args)
+  })
+  await assert.rejects(act('restoreTests',id),/Нет места/)
+  assert.equal(await fs.readFile(input,'utf8'),'second')
+  assert.equal(await fs.readFile(answer,'utf8'),'new')
+  assert.deepEqual((await fs.readdir(dir)).sort(),['01','01.a','README.md','judging.xml'])
+})
+
+test('повреждённые байты истории и подмена пути не меняют папку проекта',async t=>{
+  const {workspace,download,root}=await setup(t)
+  const {data:draft}=await download()
+  const act=(action,version)=>workspace.handle(action,{draft,version})
+  const id=(await act('testHistory')).list[0].id
+  const hash=require('../dist/versions').hash
+  const history=join(profile,'versions',hash(root),'test-history')
+  const input=join(root,'tests/01')
+  await fs.writeFile(input,'IDE')
+  await act('testVersion',id)
+  await fs.writeFile(join(history,'files',hash('1 2\n')),'bad')
+  await assert.rejects(act('restoreTests',id),/повреждён/)
+  await fs.writeFile(join(history,id),JSON.stringify([['../problem.json',hash('bad')]]))
+  await assert.rejects(act('testVersion',id),/повреждён/)
+  assert.equal(await fs.readFile(input,'utf8'),'IDE')
+  assert.equal((await require('../dist/project').openProject(root)).data.title,draft.title)
+})
+
+test('история хранит одинаковые байты один раз, ограничивает длину и восстанавливает самый старый снимок',async t=>{
+  const {workspace,root,remote}=await setup(t)
+  workspace.project=await createProject(root,remote.data)
+  const act=(action,version)=>workspace.handle(action,{draft:remote.data,version})
+  const hash=require('../dist/versions').hash
+  const dir=join(root,'tests')
+  await fs.mkdir(dir)
+  for(let i=0;i<22;i++){
+    await fs.writeFile(join(dir,'01'),String(i))
+    await fs.writeFile(join(dir,'01.a'),String(i))
+    await act('checkpointTests')
+  }
+  const {list}=await act('testHistory')
+  assert.equal(list.length,20)
+  const files=join(profile,'versions',hash(root),'test-history/files')
+  assert.equal((await fs.readdir(files)).length,20)
+  const id=list.at(-1).id
+  await fs.writeFile(join(dir,'01'),'IDE')
+  await act('testVersion',id)
+  const copy=fs.copyFile
+  let fail=true
+  t.mock.method(fs,'copyFile',async(src,target,...args)=>{
+    if(fail&&target===join(dir,'01.a')){fail=false;throw Error('Нет места')}
+    return copy(src,target,...args)
+  })
+  await assert.rejects(act('restoreTests',id),/Нет места/)
+  assert.equal(await fs.readFile(join(dir,'01'),'utf8'),'IDE')
+  await act('testVersion',id)
+  await act('restoreTests',id)
+  assert.equal((await act('testHistory')).list.length,20)
+  assert.equal(await fs.readFile(join(dir,'01'),'utf8'),'2')
+  assert.equal(await fs.readFile(join(dir,'01.a'),'utf8'),'2')
+})
+
+test('правка из IDE между публикацией и проверкой переживает откат восстановления',async t=>{
+  const {workspace,download,root}=await setup(t)
+  const {data:draft}=await download()
+  const act=(action,version)=>workspace.handle(action,{draft,version})
+  const id=(await act('testHistory')).list[0].id
+  const input=join(root,'tests/01')
+  await fs.writeFile(input,'local')
+  await act('testVersion',id)
+  const copy=fs.copyFile
+  let replaced=false
+  t.mock.method(fs,'copyFile',async(src,target,...args)=>{
+    await copy(src,target,...args)
+    if(!replaced&&target===input){
+      replaced=true
+      await fs.writeFile(input,'from IDE')
+    }
+  })
+  await assert.rejects(act('restoreTests',id),/резервные копии/)
+  assert.equal(await fs.readFile(input,'utf8'),'from IDE')
+  const backup=(await fs.readdir(join(root,'tests'))).find(name=>name.startsWith('.polydesk-restore-'))
+  assert.equal(await fs.readFile(join(root,'tests',backup,'old-01'),'utf8'),'local')
+})
+
+test('поздняя запись через открытый дескриптор исходника не теряется при восстановлении',async t=>{
+  const {workspace,download,root}=await setup(t)
+  const {data:draft}=await download()
+  const act=(action,version)=>workspace.handle(action,{draft,version})
+  const id=(await act('testHistory')).list[0].id
+  const input=join(root,'tests/01')
+  await fs.writeFile(input,'local')
+  await act('testVersion',id)
+  const handle=await fs.open(input,'a')
+  t.after(()=>handle.close())
+  const copy=fs.copyFile
+  let edited=false
+  t.mock.method(fs,'copyFile',async(src,target,...args)=>{
+    if(!edited&&target===input){
+      edited=true
+      await handle.writeFile(' + IDE')
+    }
+    await copy(src,target,...args)
+  })
+  await assert.rejects(act('restoreTests',id),/изменил/i)
+  assert.equal(await fs.readFile(input,'utf8'),'local + IDE')
+})

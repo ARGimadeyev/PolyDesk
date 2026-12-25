@@ -31,6 +31,7 @@ function touchTests(redraw=false){
   notice('')
   if(redraw) drawTests()
   field('checkTests').disabled=true
+  field('testHistory').disabled=true
   byId('testAudit')?.remove()
   byId('resetTests').textContent='Отменить правки'
   byId('sheetStatus').textContent='Изменения попадут в файлы при сохранении'
@@ -110,6 +111,7 @@ function drawTests(){
   testButton(tabs,'Тесты · '+(sheet?.rows.length??data.ids.length),()=>{groupMode=false;drawTests()},'backToTests').classList.toggle('selected',!groupMode)
   if(sheet) testButton(tabs,'Группы · '+sheet.groups.length,()=>{groupMode=true;drawTests()},'testGroups').classList.toggle('selected',groupMode)
   testButton(top,'Проверить набор',()=>run('checkTests'),'checkTests').disabled=testsDirty||!sheet
+  testButton(top,'История набора',()=>run('testHistory'),'testHistory').disabled=testsDirty
   testButton(top,'Открыть папку',()=>run('testFolder'),'openTestFolder')
   testButton(top,testsDirty?'Отменить правки':'Обновить',()=>run('tests','reset'),'resetTests')
   const status=add(page,'div',testsDirty?'Изменения попадут в файлы при сохранении':'Входы и ответы редактируются в файлах. После правок в IDE нажмите «Обновить».')
@@ -132,7 +134,7 @@ function drawTests(){
   const grid=page.querySelector('.sheetScroll')
   if(grid) grid.scrollTop=scroll
 }
-function showTestAudit(result:Extract<Reply,{kind:'testAudit'}>){
+function testReport(){
   byId('testAudit')?.remove()
   const box=document.createElement('section')
   box.id='testAudit'
@@ -140,6 +142,38 @@ function showTestAudit(result:Extract<Reply,{kind:'testAudit'}>){
   box.setAttribute('role','status')
   const bar=add(box,'div','')
   bar.className='sheetBar'
+  byId('sheetStatus').after(box)
+  return {box,bar}
+}
+function showTestHistory(result:Extract<Reply,{kind:'testHistory'|'testVersion'}>){
+  const {box,bar}=testReport()
+  if(result.kind==='testHistory'){
+    add(bar,'b','История набора')
+    testButton(bar,'Сохранить снимок',()=>run('checkpointTests'),'checkpointTests')
+    testButton(bar,'Закрыть',()=>box.remove())
+    add(box,'div','Последние 20 снимков входов, ответов и judging.xml на этом устройстве. Условие и Polygon не меняются.')
+    for(const row of result.list){
+      const label=new Date(row.time).toLocaleString('ru')+' · Сравнить'
+      testButton(add(box,'div',''),label,()=>run('testVersion',row.id)).className='testVersion'
+    }
+    return
+  }
+  add(bar,'b','Изменения при восстановлении')
+  testButton(bar,'К списку',()=>run('testHistory'))
+  testButton(bar,'Отмена',()=>box.remove())
+  const {added,changed,removed}=result
+  if(!added.length&&!changed.length&&!removed.length){
+    add(box,'div','Снимок совпадает с файлами на диске.')
+    return
+  }
+  if(added.length) add(box,'div','Добавить: '+added.join(', '))
+  if(changed.length) add(box,'div','Заменить: '+changed.join(', '))
+  if(removed.length) add(box,'div','Удалить: '+removed.join(', ')).className='danger'
+  add(box,'div','Перед заменой текущие файлы сохранятся в истории.')
+  testButton(box,'Восстановить набор',()=>run('restoreTests',result.id),'restoreTests')
+}
+function showTestAudit(result:Extract<Reply,{kind:'testAudit'}>){
+  const {box,bar}=testReport()
   add(bar,'b','Проверено тестов: '+result.count)
   testButton(bar,'Закрыть отчёт',()=>box.remove())
   for(const warning of result.warnings) add(box,'div',warning).className='danger'
@@ -147,7 +181,6 @@ function showTestAudit(result:Extract<Reply,{kind:'testAudit'}>){
   add(box,'div',result.revision===undefined?'Нет снимка импорта по ID. Проверены локальные файлы.':
     'Изменения относительно пакета r'+result.revision+': '+result.differences.length+'.')
   for(const line of result.differences) add(box,'div',line)
-  byId('sheetStatus').after(box)
 }
 function renderTestPair(id:string,pair:NonNullable<TestData['pair']>){
   const preview=byId('pairPreview')
