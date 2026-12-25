@@ -124,4 +124,45 @@ async function run() {
     console.log('OK: offline window, open/cancel, sections, create, save, shortcut, conflict, cancel close')
   } finally { await close(); await fs.rm(root,{recursive:true,force:true}) }
 }
-run().catch(e => { console.error(e); process.exitCode = 1 })
+async function restartExamples(){
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'pd-restart-'))
+  const root=path.join(dir,'sample'),profile=path.join(dir,'profile')
+  const json=path.join(root,'problem.json')
+  const read=async()=>JSON.parse(await fs.readFile(json,'utf8'))
+  try {
+    await fs.cp('examples/sum',root,{recursive:true})
+    const pairs=[{input:'11',output:'111',info:{id:1}},{input:'22',output:'222',info:{id:2}}]
+    await fs.writeFile(json,JSON.stringify({...await read(),examples:pairs}))
+    for(const restart of [false,true]){
+      const {app,page,errors,close}=await launch(profile)
+      try {
+        await app.evaluate(({dialog},dir)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[dir]})},root)
+        const click=async id=>{await page.locator('#'+id).click();await page.locator('#tasks:enabled').waitFor()}
+        await click('tasks')
+        await click('open')
+        await click('examples')
+        if(!restart){
+          await page.getByRole('button',{name:'Поднять пример 2'}).click()
+          await click('save')
+          assert.deepEqual((await read()).examples,[pairs[1],pairs[0]])
+          await page.getByRole('button',{name:'Удалить пример 1'}).click()
+          await page.getByLabel('Вывод 1',{exact:true}).fill('правка')
+          await click('save')
+          assert.deepEqual((await read()).examples,[{...pairs[0],output:'правка'}])
+        } else {
+          assert.equal(await page.getByLabel('Вывод 1',{exact:true}).inputValue(),'правка')
+          await click('history')
+          await page.locator('#details button').nth(1).click()
+          await page.getByText('Пример 2 · Ввод',{exact:true}).waitFor()
+          await click('accept')
+          await click('examples')
+          assert.equal(await page.getByLabel('Ввод 1',{exact:true}).inputValue(),'22')
+          assert.deepEqual((await read()).examples,[pairs[1],pairs[0]])
+        }
+        assert.deepEqual(errors,[])
+      } finally {await close()}
+    }
+    console.log('OK: restore reordered examples and extension fields after Electron restart')
+  } finally {await fs.rm(dir,{recursive:true,force:true,maxRetries:3})}
+}
+run().then(restartExamples).catch(e => { console.error(e); process.exitCode = 1 })

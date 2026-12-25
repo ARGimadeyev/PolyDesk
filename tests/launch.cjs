@@ -3,8 +3,8 @@ const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
 
-exports.launch = async function launch() {
-  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'polydesk-ui-'))
+exports.launch = async function launch(sharedProfile) {
+  const profile = sharedProfile ?? await fs.mkdtemp(path.join(os.tmpdir(), 'polydesk-ui-'))
   const start = performance.now()
   const app = await _electron.launch({
     executablePath: require('electron'),
@@ -19,6 +19,6 @@ exports.launch = async function launch() {
   return { app, page, errors, start, tasks:path.join(profile,'PolyDesk','Задачи'), async close() {
     await app.evaluate(({dialog}) => { dialog.showMessageBoxSync = () => 1 }).catch(() => {})
     await app.close()
-    await fs.rm(profile, {recursive:true, force:true, maxRetries:3})
+    if(!sharedProfile) await fs.rm(profile, {recursive:true, force:true, maxRetries:3})
   }}
 }

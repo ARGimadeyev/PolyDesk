@@ -28,7 +28,26 @@ function renderExamples() {
       area.oninput=()=>{pair[key]=area.value}
     }
     if(!readOnly) {
-      const remove=add(row,'button','Удалить')
+      const actions=add(row,'div','')
+      actions.className='exampleActions'
+      for(const step of [-1,1]){
+        const target=i+step
+        const move=add(actions,'button',step<0?'↑':'↓')
+        move.title=(step<0?'Поднять':'Опустить')+' пример '+(i+1)
+        move.setAttribute('aria-label',move.title)
+        move.disabled=target<0||target>=exampleRows.length
+        move.onclick=()=>{
+          exampleRows.splice(i,1)
+          exampleRows.splice(target,0,pair)
+          renderExamples()
+          edited()
+          const buttons=pairs.children[target].querySelectorAll('button')
+          const next=step<0?0:1
+          buttons[buttons[next].disabled?1-next:next].focus()
+        }
+      }
+      const remove=add(actions,'button','Удалить')
+      remove.className='removeExample'
       remove.setAttribute('aria-label','Удалить пример '+(i+1))
       remove.onclick=()=>{
         exampleRows.splice(i,1)
