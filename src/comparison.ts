@@ -114,6 +114,12 @@ function comparison(plan:Extract<Reply,{kind:'comparison'}>) {
   add(summary,'div','Последняя ревизия '+rev(remote.revision)+' · Рабочая копия '+rev(remote.working)+
     (remote.modified?' · Есть правки в черновике':''))
   add(summary,'div','Общая ревизия '+rev(sync.baseRevision)+' · '+sync.status)
+  if(sync.baseRevision!==null&&remote.access==='OWNER'&&remote.working===remote.revision){
+    const button=add(details,'button','Сравнить тесты и ответы')
+    button.id='compareTests'
+    button.onclick=()=>run('compareTests')
+    add(details,'small','Чтение входов, ответов и групп tests из рабочей копии. Для большого набора потребуется время.')
+  }
   if(!sync.blocked&&!sync.pull&&sync.baseRevision===remote.revision&&remote.access==='OWNER'){
     const button=add(details,'button','Проверить новый тест и группу')
     button.id='reviewTest'
@@ -151,6 +157,32 @@ function comparison(plan:Extract<Reply,{kind:'comparison'}>) {
     add(article,'b',labels[key])
     choice(article,key,'Polygon',local,other,fragments,!!origins)
   }
+}
+
+function showSetComparison(plan:Extract<Reply,{kind:'setComparison'}>){
+  const {remote,mine,theirs,conflicts}=plan
+  const canPull=theirs.length>0||plan.baseRevision!==remote.revision
+  showPanel('Тесты и группы · Polygon',canPull?['returnToComparison','pullTests']:['returnToComparison'])
+  add(details,'div',remote.owner+'/'+remote.name+' · #'+remote.id+' · общая r'+plan.baseRevision+' → r'+remote.revision+
+    (remote.modified?' · есть правки в черновике':'')).className='remote'
+  add(details,'p','Сравнение с общей версией. Для входа и ответа показано начало SHA-256. Вход, ответ и свойства теста выбираются вместе.')
+  for(const [label,lines] of [['В папке',mine],['В Polygon',theirs]] as const){
+    add(details,'h3',label+' · '+lines.length)
+    for(const line of lines) add(details,'p',line)
+  }
+  if(!mine.length&&!theirs.length) add(details,'p','Тесты и группы совпадают.')
+  for(const item of conflicts){
+    const article=add(details,'article','')
+    add(article,'b',item.label)
+    add(article,'pre','В папке: '+item.local+'\nPolygon: '+item.other)
+    const select=add(article,'select','')
+    select.dataset.key=item.id
+    select.setAttribute('aria-label',item.label)
+    select.add(new Option('Выберите вариант',''))
+    select.add(new Option('Оставить в папке','local'))
+    select.add(new Option('Взять из Polygon','other'))
+  }
+  if(canPull) add(details,'p','Pull применит изменения сайта, включая удаления, и сохранит исходное состояние в истории набора. Примеры условия и файлы программ не изменятся. Записи в Polygon нет.').className='blocked'
 }
 
 function showTestReview(plan:Extract<Reply,{kind:'testReview'}>){

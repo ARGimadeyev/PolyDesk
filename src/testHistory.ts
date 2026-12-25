@@ -34,7 +34,7 @@ async function digest(path:string,expected:string){
     return result.digest('hex')
   } finally {await handle.close()}
 }
-async function disk(root:string){
+export async function testDisk(root:string){
   const stamps=await scan(root)
   const files:Manifest=new Map()
   for(const [name,stamp] of stamps) files.set(name,await digest(join(root,'tests',name),stamp))
@@ -75,7 +75,7 @@ export class TestHistory {
     }
     return files
   }
-  private async save(current:Awaited<ReturnType<typeof disk>>){
+  private async save(current:Awaited<ReturnType<typeof testDisk>>){
     const list=await this.list()
     const known=new Set<string>()
     for(const [name,key] of current.files){
@@ -108,19 +108,23 @@ export class TestHistory {
       if(digestName.test(key)&&!known.has(key)) await fs.unlink(join(this.blobs,key)).catch(()=>{})
   }
   async checkpoint(){
-    await this.save(await disk(this.root))
+    await this.save(await testDisk(this.root))
     await this.prune()
   }
   async preview(id:string){
     const target=await this.manifest(id)
-    const current=await disk(this.root)
+    const current=await testDisk(this.root)
     const revision=hash(JSON.stringify([this.root,id,token(current.stamps),token(current.files),token(target)]))
     return {id,revision,...differences(current.files,target)}
   }
   async restore(id:string,revision:string){
     const target=await this.manifest(id)
-    const current=await disk(this.root)
+    const current=await testDisk(this.root)
     if(revision!==hash(JSON.stringify([this.root,id,token(current.stamps),token(current.files),token(target)]))) throw changed()
+    await this.replace(current,target,(_name,key)=>join(this.blobs,key))
+  }
+  async replace(current:Awaited<ReturnType<typeof testDisk>>,target:Manifest,sourceFor:(name:string,key:string)=>string){
+    for(const [name,key] of target) if(!allowed(name)||!digestName.test(key)) throw damaged()
     const diff=differences(current.files,target)
     if(!diff.changed.length&&!diff.added.length&&!diff.removed.length) return
     const dir=join(this.root,'tests')
@@ -136,7 +140,7 @@ export class TestHistory {
       for(const name of [...diff.changed,...diff.added]){
         const key=target.get(name)!
         const path=join(stage,'new-'+name)
-        const source=join(this.blobs,key)
+        const source=sourceFor(name,key)
         await inspect(source)
         await fs.copyFile(source,path,copyMode)
         if(await digest(path,await inspect(path))!==key) throw damaged()

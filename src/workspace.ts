@@ -1,3 +1,4 @@
+import {compareSet} from './testPull'
 import {TestHistory} from './testHistory'
 import fs = require('node:fs/promises')
 import {tmpdir} from 'node:os'
@@ -21,6 +22,7 @@ import {Polygon,syncStatus,pushBlock,pushChanges,commitWorkingCopy,sameRemote,ty
 import {languageDiff,resolveLanguages,languageChanges} from './languageSync'
 type Preview = {
   test?:Awaited<ReturnType<typeof reviewTest>>
+  setRevision?:string
   translations?:ReturnType<typeof languageDiff>
   source:'history'|'disk'|'polygon'
   supplement?:LocalExamples
@@ -214,6 +216,29 @@ export class Workspace {
     if(!plan || plan.disk.root!==p.root || plan.before!==JSON.stringify(request.draft))
       throw Error('Сравнение устарело. Откройте его заново.')
     return plan
+  }
+  private async transferSet(request:Request,p:Project,pull:boolean){
+    const plan=this.current(request,p)
+    const {api,identity}=this.connect(request.auth)
+    const {remote}=plan
+    if(plan.source!=='polygon'||!remote||identity!==plan.identity||remote.access!=='OWNER'||
+      !(await this.store.binding(p.root,identity)).base) throw Error('Сначала сравните свою привязанную задачу.')
+    const base=await this.store.testBase(p.root)
+    if(!base) throw Error('Общей версии тестов нет. Для сравнения нужен импорт полного пакета по ID.')
+    ensureDisk(plan.disk,await openProject(p.root))
+    const previous=plan.setRevision
+    plan.setRevision=undefined
+    if(pull&&!previous) throw Error('Сначала сравните набор тестов.')
+    const {revision,...report}=await compareSet(api,p,remote,base,pull?{
+      revision:previous!,choices:request.choices??{},history:this.testHistory(p),
+      bind:snapshot=>this.store.bindTests(p.root,identity,snapshot)
+    }:undefined)
+    if(pull){
+      this.preview=undefined
+      return {kind:'testSent' as const,message:'Набор tests сохранён в папке. Проверьте примеры условия отдельно. В Polygon ничего не отправлено.'}
+    }
+    plan.setRevision=revision
+    return {kind:'setComparison' as const,remote,baseRevision:base.revision,...report}
   }
   private async testTransfer(request:Request,p:Project,send:boolean){
     const plan=this.current(request,p)
@@ -662,6 +687,7 @@ export class Workspace {
       case 'disk':case 'polygon':return this.compare(action,request,p)
       case 'reviewPull':case 'reviewPush':return this.review(request,p,action==='reviewPush')
       case 'commit':return this.commit(request,p)
+      case 'compareTests':case 'pullTests':return this.transferSet(request,p,action==='pullTests')
       case 'reviewTest':case 'pushTest':return this.testTransfer(request,p,action==='pushTest')
       case 'accept':case 'push':case 'pushCommit':return this.apply(request,p,action)
       default:throw Error('Неизвестная операция.')

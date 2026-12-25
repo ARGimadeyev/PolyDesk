@@ -119,7 +119,8 @@ function attr(el:Element,key:string,value:string,implicit=''){
   if(value) el.setAttribute(key,value)
   else el.removeAttribute(key)
 }
-function updateXml(state:Snapshot,sheet:TestSheet){
+export function sheetXml(state:Snapshot,sheet:TestSheet){
+  checkSheet(state,sheet)
   const {set,tests,nodes,ids}=state
   const doc=set.ownerDocument!
   const oldRows=new Map(ids.map((id,i)=>[id,tests[i]]))
@@ -257,7 +258,6 @@ export async function saveTestSheet(p:Project,sheet:TestSheet):Promise<void>{
   try {
     const state=await readTestState(p)
     if(state.sheet.revision!==sheet.revision) throw conflict()
-    checkSheet(state,sheet)
-    await commit(p,state,sheet,updateXml(state,sheet))
+    await commit(p,state,sheet,sheetXml(state,sheet))
   } finally {saving.delete(p.root)}
 }

@@ -599,3 +599,183 @@ test('поздняя запись через открытый дескрипто
   await assert.rejects(act('restoreTests',id),/изменил/i)
   assert.equal(await fs.readFile(input,'utf8'),'local + IDE')
 })
+
+async function syncedTests(t,duplicate=false){
+  const f=await setup(t)
+  const {workspace,api,remote,download,root,file}=f
+  const xml=(await fs.readFile('docs/examples/judging.xml','utf8')).replace('method="manual" group="B"','method="manual" group="B" extra="keep"')
+  await makeArchive(file,'<problem revision="7">'+xml+'</problem>',{'tests/01.a':'3\n','tests/02':duplicate?'1 2\n':'2 3\n','tests/02.a':'5\n'})
+  Object.assign(remote,{owner:'me',access:'OWNER',name:'sum'})
+  const {data:draft}=await download()
+  const rows=['1 2\n',duplicate?'1 2\n':'2 3\n'].map((input,i)=>({index:i+1,manual:true,inputBase64:Buffer.from(input).toString('base64'),
+    group:i?'B':'A',useInStatements:i===0}))
+  const groups=['A','B'].map((name,i)=>({name,pointsPolicy:'EACH_TEST',feedbackPolicy:'COMPLETE',dependencies:i?['A']:[]}))
+  const answers=['3\n','5\n']
+  const actions=[]
+  api.summary=async()=>({owner:remote.owner,accessType:remote.access,id:5,name:'sum',revision:7,workingCopyRevision:7,modified:remote.modified})
+  api.call=async method=>{
+    actions.push(method)
+    if(method==='problem.tests') return structuredClone(rows)
+    if(method==='problem.viewTestGroup') return structuredClone(groups)
+    assert.fail('Unexpected call '+method)
+  }
+  api.saveTestData=async(index,answer,path)=>{
+    assert.equal(answer,true)
+    await fs.writeFile(path,answers[index-1],{flag:'wx'})
+  }
+  const act=(action,choices)=>workspace.handle(action,{draft,choices,auth:{id:'5'}})
+  const folder=join(root,'tests')
+  const write=(name,value)=>fs.writeFile(join(folder,name),value)
+  const read=name=>fs.readFile(join(folder,name),'utf8')
+  return {...f,rows,answers,groups,actions,act,write,read}
+}
+
+test('Pull набора без новой ревизии объединяет разные тесты, ответы и группы и хранит серверную базу',async t=>{
+  const {remote,act,write,read,rows,answers,groups,actions,root,workspace}=await syncedTests(t)
+  await write('01','mine')
+  remote.modified=true
+  rows[1].inputBase64=Buffer.from('20 30\n').toString('base64')
+  rows[1].description='new'
+  answers[1]='50\n'
+  groups[1].feedbackPolicy='POINTS'
+  await act('polygon')
+  const preview=await act('compareTests')
+  assert.equal(preview.conflicts.length,0)
+  assert.ok(preview.mine.some(x=>x.includes('01')))
+  assert.ok(preview.theirs.some(x=>x.includes('02')))
+  assert.equal(await read('02'),'2 3\n')
+  await act('pullTests',{})
+  assert.equal(await read('01'),'mine')
+  assert.equal(await read('02'),'20 30\n')
+  assert.equal(await read('02.a'),'50\n')
+  assert.match(await read('judging.xml'),/extra="keep".*description="new"/)
+  assert.match(await read('judging.xml'),/feedback-policy="points"/)
+  assert.equal((await workspace.store.testBase(root)).revision,7)
+  assert.deepEqual((await act('checkTests')).differences,['Изменён 01'])
+  await act('polygon')
+  const after=await act('compareTests')
+  assert.deepEqual(after.theirs,[])
+  assert.equal(after.mine.length,1)
+  assert.equal(actions.some(s=>/save|commit|preview/i.test(s)),false)
+})
+
+test('Pull отклоняет тот же modified с новыми байтами, требует решения конфликта и повторно проверяет владельца',async t=>{
+  const {act,write,read,remote,rows,answers,api,actions}=await syncedTests(t)
+  remote.modified=true
+  await write('02','IDE')
+  rows[1].inputBase64=Buffer.from('server').toString('base64')
+  await act('polygon')
+  const plan=await act('compareTests')
+  assert.equal(plan.conflicts.length,1)
+  await assert.rejects(act('pullTests',{}),/вариант/)
+  const choices={[plan.conflicts[0].id]:'other'}
+  await act('compareTests')
+  answers[1]='new answer'
+  await assert.rejects(act('pullTests',choices),/изменил|устарел/)
+  assert.equal(await read('02'),'IDE')
+  await act('compareTests')
+  await act('pullTests',choices)
+  assert.equal(await read('02'),'server')
+  assert.equal(await read('02.a'),'new answer')
+  await act('polygon')
+  const count=actions.length
+  api.summary=async()=>({accessType:'WRITE',owner:'other'})
+  await assert.rejects(act('compareTests'),/владел/i)
+  assert.equal(actions.length,count)
+})
+
+test('перенумерация в Polygon не теряет локальную правку другого файла или неизвестный атрибут XML',async t=>{
+  const {act,write,read,rows,answers}=await syncedTests(t)
+  await write('02.a','IDE')
+  rows.reverse().forEach((row,i)=>row.index=i+1)
+  answers.reverse()
+  await act('polygon')
+  const plan=await act('compareTests')
+  assert.deepEqual(plan.conflicts,[])
+  await act('pullTests',{})
+  assert.equal(await read('01'),'2 3\n')
+  assert.equal(await read('01.a'),'IDE')
+  assert.equal(await read('02'),'1 2\n')
+  assert.match(await read('judging.xml'),/<test method="manual" group="B" extra="keep"\/>\s*<test method="manual" group="A"/)
+})
+
+test('после чистой перестановки сверка не показывает ложную правку XML',async t=>{
+  const {act,rows,answers}=await syncedTests(t)
+  rows.reverse().forEach((row,i)=>row.index=i+1)
+  answers.reverse()
+  await act('polygon')
+  await act('compareTests')
+  await act('pullTests',{})
+  assert.deepEqual((await act('checkTests')).differences,[])
+})
+
+test('выбор порядка не затирает независимые правки пар и локальное добавление',async t=>{
+  const {act,rows,answers,write,read}=await syncedTests(t)
+  const xml=await read('judging.xml')
+  await write('judging.xml',xml.replace('2</test-count>','3</test-count>').replace('</tests>','<test method="manual"/></tests>'))
+  await write('03','added')
+  await write('01.a','local')
+  rows.reverse().forEach((row,i)=>row.index=i+1)
+  answers.reverse()
+  answers[0]='remote'
+  await act('polygon')
+  const plan=await act('compareTests')
+  assert.ok(plan.conflicts.some(x=>x.id==='order'))
+  assert.ok(plan.mine.some(x=>x.includes('Тест 01')))
+  await act('pullTests',{order:'other'})
+  assert.equal(await read('01.a'),'remote')
+  assert.equal(await read('02.a'),'local')
+  assert.equal(await read('03'),'added')
+})
+
+test('удаление изменённой пары из рабочей копии требует выбора, принятие удаления сохраняет историю',async t=>{
+  const {act,rows,answers,write,read}=await syncedTests(t)
+  await write('02','локально')
+  rows.pop()
+  answers.pop()
+  await act('polygon')
+  const plan=await act('compareTests')
+  assert.equal(plan.conflicts.length,1)
+  assert.equal(plan.conflicts[0].other,'удалено')
+  await act('pullTests',{[plan.conflicts[0].id]:'other'})
+  await assert.rejects(read('02'),{code:'ENOENT'})
+  await assert.rejects(read('02.a'),{code:'ENOENT'})
+  assert.equal((await act('testHistory')).list.length,2)
+})
+
+test('одинаковые входы различаются по ответу и свойствам, остаётся правильная строка XML',async t=>{
+  const {act,rows,answers,read}=await syncedTests(t,true)
+  rows.shift()
+  rows[0].index=1
+  answers.shift()
+  await act('polygon')
+  const plan=await act('compareTests')
+  assert.deepEqual(plan.conflicts,[])
+  await act('pullTests',{})
+  assert.equal(await read('01.a'),'5\n')
+  assert.match(await read('judging.xml'),/group="B" extra="keep"/)
+})
+
+test('локальные баллы группы остаются при Pull политики с сайта',async t=>{
+  const {act,groups,write,read}=await syncedTests(t)
+  const xml=await read('judging.xml')
+  await write('judging.xml',xml.replace('<group name="B"','<group name="B" points="50"'))
+  groups[1].feedbackPolicy='NONE'
+  await act('polygon')
+  assert.deepEqual((await act('compareTests')).conflicts,[])
+  await act('pullTests',{})
+  assert.match(await read('judging.xml'),/<group name="B" points="50".*feedback-policy="none"/)
+})
+
+test('решение оставить правку после удаления сохраняет связанную группу',async t=>{
+  const {act,groups,rows,answers,write,read}=await syncedTests(t)
+  await write('02.a','IDE')
+  rows.pop()
+  answers.pop()
+  groups.pop()
+  await act('polygon')
+  const plan=await act('compareTests')
+  await act('pullTests',Object.fromEntries(plan.conflicts.map(c=>[c.id,'local'])))
+  assert.equal(await read('02.a'),'IDE')
+  assert.match(await read('judging.xml'),/<group name="B"/)
+})

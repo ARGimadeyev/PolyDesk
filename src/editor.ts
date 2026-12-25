@@ -217,7 +217,7 @@ function preview(plan:PreviewData) {
 }
 function request(action:string,version?:string):RequestData {
   const choices:RequestData['choices']={}
-  if(action==='accept'||action==='reviewPull'||action==='reviewPush'){
+  if(action==='pullTests'||action==='accept'||action==='reviewPull'||action==='reviewPush'){
     for(const select of details.querySelectorAll('select')){
       if(!select.value) throw Error('Выберите вариант для каждого конфликта.')
       Object.assign(choices,{[select.dataset.key!]:select.value})
@@ -261,7 +261,7 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     if(pages) args.pages=pages
     if(action==='saveTests') args.sheet=testSheet
     if(unnamedDraft) args.draft.title='Новая задача'
-    if(action==='reviewTest'||action==='pushTest'||action==='transfer'||action==='polygon'||action==='download'||action==='push'||action==='pushCommit'||action==='commit'||action==='package') notice('Связь с Polygon…')
+    if(action==='compareTests'||action==='pullTests'||action==='reviewTest'||action==='pushTest'||action==='transfer'||action==='polygon'||action==='download'||action==='push'||action==='pushCommit'||action==='commit'||action==='package') notice('Связь с Polygon…')
     const reply=await window.desk.run(action,args)
     notice('')
     if(!reply){
@@ -277,10 +277,12 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
       cloud(reply)
       return
     }
+    if(reply.kind==='setComparison'){showSetComparison(reply);return}
     if(reply.kind==='testReview'){showTestReview(reply);return}
     if(reply.kind==='existing'||reply.kind==='committed'||reply.kind==='testSent'){
       panel.close()
       notice(reply.message)
+      if(action==='pullTests'&&!byId('testPage').hidden){clearTestPage();showExamples(false)}
       return
     }
     if(reply.kind==='testHistory'||reply.kind==='testVersion'){showTestHistory(reply);return}
@@ -375,6 +377,7 @@ byId('examples').onclick=()=>showExamples(true)
 byId('statement').onclick=()=>showExamples(false)
 byId('dismiss').onclick=()=>panel.close()
 byId('returnToComparison').onclick=()=>run('polygon')
+byId('pullTests').onclick=()=>run('pullTests')
 byId('pushTest').onclick=()=>run('pushTest')
 panel.oncancel=e=>{if(pending)e.preventDefault()}
 panel.onclose=()=>{

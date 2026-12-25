@@ -89,6 +89,26 @@ export class Polygon {
     }
     return Buffer.concat(chunks)
   }
+  async saveTestData(index:number,answer:boolean,path:string){
+    if(!Number.isSafeInteger(index)||index<1) throw Error('Неверный номер теста.')
+    const method=answer?'problem.testAnswer':'problem.testInput'
+    const response=await this.request(method,{problemId:this.auth.id,testset:'tests',testIndex:String(index)})
+    if(!response.ok||!response.body||response.headers.get('content-type')?.includes('json'))
+      throw Error('Polygon не вернул '+(answer?'ответ':'вход')+' для теста № '+index+'. Набор не изменён.')
+    const fs=await import('node:fs/promises')
+    const reader=response.body.getReader()
+    const file=await fs.open(path,'wx',0o600)
+    let size=0
+    try {
+      for(;;){
+        const {done,value}=await reader.read()
+        if(done) break
+        size+=value.length
+        if(size>512*1024**2) throw Error('Файл теста превышает 512 МиБ.')
+        await file.writeFile(value)
+      }
+    } finally {await reader.cancel().catch(()=>{});await file.close()}
+  }
   async statementPackages(){
     const files=await this.call('problem.files',{problemId:this.auth.id}) as {resourceFiles:{name:string}[]}
     if(!files.resourceFiles.some(file=>file.name==='statements.ftl')) return []
