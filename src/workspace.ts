@@ -1,3 +1,4 @@
+import {TestHistory} from './testHistory'
 import fs = require('node:fs/promises')
 import {tmpdir} from 'node:os'
 import {join,basename} from 'node:path'
@@ -49,6 +50,13 @@ export class Workspace {
   private library=new Library(app.getPath('userData'))
   private vault=new Vault(app.getPath('userData'),safeStorage)
   private preview?:Preview
+  private restorePlan?:{root:string;id:string;revision:string}
+  private testHistory(p:Project){return new TestHistory(app.getPath('userData'),p.root)}
+  private async rememberTests(p:Project){
+    try {await this.testHistory(p).checkpoint()}
+    catch {return ' Не удалось сохранить начальный снимок тестов.'}
+    return ''
+  }
   private draftId?:string
   private auth?:Credentials
   private warning=''
@@ -127,6 +135,7 @@ export class Workspace {
     const project=await this.createLocal(data,undefined,tests,data.title,resources)
     if(!project) return
     const {root}=project
+    if(tests.files.size||tests.judging) this.warning=await this.rememberTests(project)
     if(pdf && (data.book?.primary??'russian')==='russian') try {await this.store.cachePdf(root,previewKey(project.data),pdf)}
     catch {this.warning='Исходный PDF не сохранён. Предпросмотр потребует локальной сборки.'}
     return this.saved(project)
@@ -444,6 +453,7 @@ export class Workspace {
         await this.store.bindTests(project.root,identity,null).catch(()=>{})
         message+=' Не удалось сохранить снимок тестов для сравнения.'
       }
+      message+=await this.rememberTests(project)
       try {message+=' Исходный пакет: '+await keepPackage(file,project.root,remote.id,remote.revision)+'.'}
       catch {message+=' Не удалось сохранить исходный ZIP. Скачайте его отдельно.'}
       return {project,remote,message}
@@ -581,7 +591,25 @@ export class Workspace {
       if(await shell.openPath(dir)) throw Error('Не удалось открыть папку тестов.')
       return
     }
-    if(action==='tests'||action==='saveTests'||action==='testPair'){
+    if(action==='testHistory'||action==='checkpointTests'||action==='testVersion'||action==='restoreTests'){
+      if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')
+      const history=this.testHistory(p)
+      const plan=this.restorePlan
+      this.restorePlan=undefined
+      if(action==='testVersion'){
+        const {id,revision,...diff}=await history.preview(request.version??'')
+        this.restorePlan={root:p.root,id,revision}
+        return {kind:'testVersion' as const,id,...diff}
+      }
+      if(action!=='restoreTests'){
+        if(action==='checkpointTests') await history.checkpoint()
+        return {kind:'testHistory' as const,list:await history.list()}
+      }
+      if(!plan||plan.root!==p.root||plan.id!==request.version) throw Error('Сначала сравните снимок с файлами.')
+      await history.restore(plan.id,plan.revision)
+      this.preview=undefined
+    }
+    if(action==='tests'||action==='saveTests'||action==='testPair'||action==='restoreTests'){
       if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')
       if(action==='testPair'){
         if(!request.version) throw Error('Укажите номер теста.')
@@ -589,6 +617,7 @@ export class Workspace {
       }
       if(action==='saveTests'){
         if(!request.sheet) throw Error('Сначала откройте набор тестов.')
+        await this.testHistory(p).checkpoint()
         await saveTestSheet(p,request.sheet)
         this.preview=undefined
       }

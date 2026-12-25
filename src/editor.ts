@@ -283,9 +283,14 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
       notice(reply.message)
       return
     }
+    if(reply.kind==='testHistory'||reply.kind==='testVersion'){showTestHistory(reply);return}
     if(reply.kind==='testAudit'){showTestAudit(reply);return}
     if(reply.kind==='testPair'){renderTestPair(reply.id,reply.pair);return}
-    if(reply.kind==='tests'){showTestPage(reply,action==='saveTests');return}
+    if(reply.kind==='tests'){
+      showTestPage(reply,action==='saveTests')
+      if(action==='restoreTests') byId('sheetStatus').textContent='Набор восстановлен из истории.'
+      return
+    }
     if(reply.kind==='exported'){notice('Архив сохранён в '+reply.path);return}
     if(reply.kind==='archive'){
       add(details,'p','ZIP r'+reply.revision+' сохранён. Файлов тестов — '+reply.count+'.')
