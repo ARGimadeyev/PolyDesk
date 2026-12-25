@@ -1,6 +1,9 @@
+import {fileStamp} from './createdFiles'
+import type {Readable} from 'node:stream'
+import {lossless} from './lossless'
 import {templatePackages,withPackages} from './texPackages'
 import {openPromise} from 'yauzl'
-import {checkImage,imageName,readResources,type Resources} from './resources'
+import {checkImage,readResources,type Resources} from './resources'
 import {join} from 'node:path'
 import {testFile,testExport,type TestPlan} from './testFiles'
 import {DOMParser,XMLSerializer} from '@xmldom/xmldom'
@@ -12,9 +15,10 @@ import {randomUUID} from 'node:crypto'
 import {pipeline} from 'node:stream/promises'
 import {primaryText,optional,validateBook,type Translation} from './book'
 import type {Project} from './project'
-const pick=/^(?:problem\.xml|statements\/[a-z][a-z0-9_-]*\/problem-properties\.json|statement-sections\/[a-z][a-z0-9_-]*\/(?:(?:name|legend|input|output|notes|scoring|interaction|tutorial)\.tex|example\.\d+(?:\.a)?))$/
+import {addMaterial,exportManifest,materialIndex,readMaterials,rendered,resourceName,sections} from './materials'
+import type {EntryInfo} from './zipEntries'
 
-// Only read allowlisted sections and the original PDF. No path supplied by the ZIP is used on disk.
+// Read the editable sections now. Stream remaining files only after the user accepts.
 export async function readArchive(path:string) {
   const zip=await openPromise(path,{strictFileNames:true,autoClose:false})
   const files=new Map<string,string>()
@@ -22,12 +26,17 @@ export async function readArchive(path:string) {
   let imageBytes=0
   let pdf:Buffer|undefined
   const tests:TestPlan={path,files:new Map()}
+  const materials=new Map<string,EntryInfo>()
+  const images=new Set<string>()
+  let materialBytes=0,skipped=0
   let testBytes=0
   let total=0
   try {
     if(zip.entryCount>200000) throw Error('Слишком много записей в ZIP.')
     for await(const entry of zip.eachEntry()) {
       const name=entry.fileName
+      if(name.endsWith('/')) continue
+      if(((entry.externalFileAttributes>>>16)&0xf000)===0xa000) throw Error('Ссылка в ZIP: '+name)
       if(name.startsWith('tests/')&&testFile.test(name.slice(6))){
         const file=name.slice(6)
         testBytes+=entry.uncompressedSize
@@ -37,8 +46,10 @@ export async function readArchive(path:string) {
         continue
       }
       const original=name==='statements/.pdf/russian/problem.pdf'
-      const image=/^(?:statement\/resources|(?:statements|statement-sections)\/(?:\.?resources|[a-z][a-z0-9_-]*))\/([^/]+)$/.exec(name)?.[1]
-      if(image&&imageName.test(image)){
+      const image=resourceName(name)
+      if(image){
+        if(images.has(name)) throw Error('Повторяется изображение в ZIP: '+name)
+        images.add(name)
         imageBytes+=entry.uncompressedSize
         if(imageBytes>64*1024**2||(!resources.has(image)&&resources.size>=250)||entry.uncompressedSize>16*1024**2)
           throw Error('Проверьте размер и имена изображений.')
@@ -51,7 +62,15 @@ export async function readArchive(path:string) {
         resources.set(image,bytes)
         continue
       }
-      if(original ? pdf || entry.uncompressedSize>16*1024**2 : name!=='files/statements.ftl'&&!pick.test(name)) continue
+      if(rendered.test(name)){
+        skipped++
+        if(!original||pdf||entry.uncompressedSize>16*1024**2) continue
+      } else if(!sections.test(name)){
+        materialBytes+=entry.uncompressedSize
+        if(materialBytes>4*1024**3) throw Error('Суммарный размер материалов превышает 4 ГиБ.')
+        addMaterial(materials,name,{size:entry.uncompressedSize,crc:entry.crc32})
+        if(name!=='files/statements.ftl') continue
+      }
       total+=entry.uncompressedSize
       if(files.has(name) || files.size>=1000 || total>32*1024**2 || entry.uncompressedSize>16*1024**2)
         throw Error('Повторяющийся или слишком большой файл условия в ZIP.')
@@ -77,10 +96,12 @@ export async function readArchive(path:string) {
   const doc=new DOMParser({onError:()=>{throw Error('Повреждён problem.xml.')}}).parseFromString(xml,'application/xml')
   const root=doc.documentElement
   if(root?.tagName!=='problem') throw Error('Не удалось распознать пакет Polygon.')
-  const judging=root.getElementsByTagName('judging')[0]
-  if(judging&&(tests.files.size||judging.getElementsByTagName('test').length||judging.getElementsByTagName('group').length))
+  const nodes=Array.from(root.children).filter(el=>el.tagName==='judging')
+  if(nodes.length>1) throw Error('В problem.xml несколько разделов judging.')
+  const judging=nodes[0]
+  if(judging)
     tests.judging=new XMLSerializer().serializeToString(judging)
-  const sets=Array.from(root.getElementsByTagName('judging')[0]?.getElementsByTagName('testset')??[])
+  const sets=Array.from(judging?.getElementsByTagName('testset')??[])
   const suite=sets.find(x=>x.getAttribute('name')==='tests')??sets[0]
   const languages=[...new Set([...files.keys()].filter(k=>k.includes('/')&&!k.startsWith('files/')).map(k=>k.split('/')[1]))]
   const primary=root.getAttribute('polydesk-primary')||(languages.includes('russian')?'russian':languages[0])
@@ -101,13 +122,16 @@ export async function readArchive(path:string) {
   const translations=Object.fromEntries(languages.filter(l=>l!==primary).map(l=>[l,translation(l)]))
   const section='statement-sections/'+primary+'/'
   const samples=[...files.keys()].filter(k=>k.startsWith(section+'example.')&&!k.endsWith('.a'))
-  const examples=samples.sort((a,b)=>a.localeCompare(b,'en',{numeric:true})).map(k=>{
+  const pairs=lossless(files.get('statements/'+primary+'/problem-properties.json')??'{}').sampleTests??[]
+  const examples=samples.sort((a,b)=>a.localeCompare(b,'en',{numeric:true})).map((k,i)=>{
     if(!files.has(k+'.a')) throw Error('Отсутствует ответ к примеру '+k)
-    return {input:files.get(k)!,output:files.get(k+'.a')!}
+    const input=files.get(k)!,output=files.get(k+'.a')!
+    const pair=pairs[i]
+    return pair&&pair.input===input&&pair.output===output?pair:{input,output}
   })
-  if(!samples.length) for(const pair of prop.sampleTests??[]) {
+  if(!samples.length) for(const pair of pairs) {
     if(typeof pair.input!=='string'||typeof pair.output!=='string') throw Error('Некорректный пример.')
-    examples.push({input:pair.input,output:pair.output})
+    examples.push(pair)
   }
   const data:Problem={
     title,
@@ -125,7 +149,38 @@ export async function readArchive(path:string) {
   if(!Object.values(printSections).every(v=>typeof v==='string')) throw Error('Некорректные разделы PDF в архиве.')
   data.printSections=printSections
   checkFields(data)
-  return {data,pdf,tests,resources,revision:Number(root.getAttribute('revision'))||null}
+  const revision=Number(root.getAttribute('revision'))||null
+  const metadata:Record<string,object>={}
+  for(const lang of languages){
+    const extra=lossless(files.get('statements/'+lang+'/problem-properties.json')??'{}')
+    for(const key of ['name','legend','input','output','notes',...optional,'inputFile','outputFile','timeLimit','memoryLimit','sampleTests']) delete extra[key]
+    if(Object.keys(extra).length) metadata[lang]=extra
+  }
+  root.removeAttribute('revision')
+  root.removeAttribute('polydesk-primary')
+  if(materials.size||[...images].some(name=>!name.startsWith('statement/resources/'))||Object.keys(metadata).length||
+    root.attributes.length||Array.from(root.children).some(el=>el.tagName!=='judging')){
+    const placeholder=doc.createElement('judging')
+    if(judging) root.replaceChild(placeholder,judging)
+    else root.appendChild(placeholder)
+    tests.materials={index:materialIndex(materials,metadata,[...images]),xml:new XMLSerializer().serializeToString(root),entries:materials}
+  }
+  return {data,pdf,tests,resources,revision,skipped}
+}
+
+// yazl opens paths lazily. Verify the descriptor, not just the earlier directory listing.
+async function exportSource(path:string){
+  const before=await fs.lstat(path,{bigint:true})
+  if(!before.isFile()) throw Error('Нужен обычный файл: '+path)
+  const expected=fileStamp(before)
+  async function open(){
+    const handle=await fs.open(path,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK)
+    try {
+      if(fileStamp(await handle.stat({bigint:true}))!==expected) throw Error('Файл изменился при экспорте: '+path)
+      return handle.createReadStream()
+    } catch(e){await handle.close();throw e}
+  }
+  return {size:Number(before.size),open}
 }
 
 export async function exportArchive(project:Project,destination:string){
@@ -136,15 +191,42 @@ export async function exportArchive(project:Project,destination:string){
   const {ZipFile}=require('yazl')
   const zip=new ZipFile()
   const add=(name:string,text:string)=>zip.addBuffer(Buffer.from(text),name)
-  if(p.book?.packages?.length){
+  const materials=await readMaterials(project.root)
+  const custom=materials?.paths.get('files/statements.ftl')
+  if(custom){
+    const known=templatePackages(await fs.readFile(custom,'utf8'))
+    const selected=p.book?.packages??[]
+    if(known.some(name=>!selected.includes(name)))
+      throw Error('В исходном statements.ftl есть удалённые пакеты. Согласуйте шаблон в polygon/materials с настройками LaTeX.')
+    const missing=selected.filter(name=>!known.includes(name))
+    if(missing.length){
+      const template=await fs.readFile(custom,'utf8')
+      const updated=withPackages(template,missing)
+      if(updated===template) throw Error('Не удалось добавить пакеты в исходный statements.ftl.')
+      add('files/statements.ftl',updated)
+      materials!.paths.delete('files/statements.ftl')
+    }
+  } else if(p.book?.packages?.length){
     const template=await fs.readFile(join(__dirname,'../src/polygon-template/statements.ftl'),'utf8')
     add('files/statements.ftl',withPackages(template,p.book.packages))
   }
   const memory=p.memoryLimitMb*1048576
-  for(const [name,bytes] of await readResources(project.root)) zip.addBuffer(bytes,'statement/resources/'+name)
+  const resources=await readResources(project.root)
+  const mapped=new Set<string>()
+  for(const path of materials?.index.images??[]){
+    const name=resourceName(path)!
+    const bytes=resources.get(name)
+    if(!bytes) throw Error('Не найдено изображение из polygon/files.json: '+name)
+    zip.addBuffer(bytes,path)
+    mapped.add(name)
+  }
+  for(const [name,bytes] of resources) if(!mapped.has(name)) zip.addBuffer(bytes,'statement/resources/'+name)
   const tests=await testExport(project.root,p.timeLimitMs,memory)
-  add('problem.xml','<problem polydesk-primary="'+primary+'">'+tests.judging+'</problem>')
-  for(const [lang,t] of Object.entries({[primary]:primaryText(p),...p.book?.translations})){
+  const stored=project.original.get('problem.json')
+  const sampleTests=stored?lossless(stored.replace(/^\uFEFF/,'')).examples:p.examples
+  const translations=Object.entries({[primary]:primaryText(p),...p.book?.translations})
+  add('problem.xml',exportManifest(materials?.xml,primary,tests.judging,new Map(translations.map(([lang,t])=>[lang,t.title]))))
+  for(const [lang,t] of translations){
     const section='statement-sections/'+lang+'/'
     const {title:name,...parts}=t
     for(const [key,value] of Object.entries({name,...parts})) add(section+key+'.tex',value)
@@ -153,15 +235,25 @@ export async function exportArchive(project:Project,destination:string){
       add(prefix,pair.input)
       add(prefix+'.a',pair.output)
     })
-    add('statements/'+lang+'/problem-properties.json',JSON.stringify({name,...parts,
+    add('statements/'+lang+'/problem-properties.json',JSON.stringify({...materials?.index.properties[lang],name,...parts,
       inputFile:p.printSections?.inputFile??'stdin',outputFile:p.printSections?.outputFile??'stdout',
-      timeLimit:p.timeLimitMs,memoryLimit:memory,sampleTests:p.examples},null,2))
+      timeLimit:p.timeLimitMs,memoryLimit:memory,sampleTests},null,2))
   }
+  const sources=new Map<string,Awaited<ReturnType<typeof exportSource>>>()
+  for(const [name,path] of materials?.paths??[]) sources.set(name,await exportSource(path))
+  for(const name of tests.files) sources.set('tests/'+name,await exportSource(join(project.root,'tests',name)))
   const temp=destination+'.'+randomUUID()+'.tmp'
   const file=await fs.open(temp,'wx',0o600)
   try {
     zip.on('error',(e:Error)=>zip.outputStream.destroy(e))
-    for(const name of tests.files) zip.addFile(join(project.root,'tests',name),'tests/'+name)
+    for(const [name,source] of sources){
+      zip.addReadStreamLazy(name,{size:source.size},(ready:(error:Error|null,stream?:Readable)=>void)=>{
+        source.open().then(stream=>{
+          stream.on('error',e=>zip.outputStream.destroy(e))
+          ready(null,stream)
+        },()=>ready(Error('Не удалось открыть файл при экспорте: '+name)))
+      })
+    }
     zip.end()
     await pipeline(zip.outputStream,file.createWriteStream())
     await readArchive(temp)

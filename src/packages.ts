@@ -25,8 +25,13 @@ export function readyPackage(items:Package[],problem:Summary) {
   return {id:pkg.id,revision:pkg.revision,type,detail}
 }
 
+const packageInput=/^tests\/(?:[^/]+\/)*\d+(?:\.in)?$/
+
 // The standalone ZIP may use other paths. An editable import must account for every input.
 export function checkImportTests(plan:TestPlan,count:number){
+  // inspect() also counts nested inputs. These are carried separately, never exposed as editable rows.
+  const auxiliary=[...plan.materials?.entries.keys()??[]].filter(name=>packageInput.test(name))
+  count-=auxiliary.length
   const files=[...plan.files.keys()]
   const ids=inputIds(files)
   const sets=plan.judging?Array.from(parseJudging(plan.judging).children).filter(el=>el.tagName==='testset'):[]
@@ -63,7 +68,7 @@ async function inspect(path:string,revision:number) {
   try {
     if(zip.entryCount>200000) throw Error('Слишком много файлов в архиве.')
     for await(const entry of zip.eachEntry()){
-      if(/^tests\/(?:[^/]+\/)*\d+(?:\.in)?$/.test(entry.fileName)) tests++
+      if(packageInput.test(entry.fileName)) tests++
       if(entry.fileName!=='problem.xml') continue
       if(manifest||entry.uncompressedSize>16*1024**2) throw Error('Некорректный problem.xml.')
       const chunks:Buffer[]=[]

@@ -1,3 +1,4 @@
+import {CreatedFiles} from './createdFiles'
 import fs = require('node:fs/promises')
 import {join} from 'node:path'
 import {createHash} from 'node:crypto'
@@ -55,24 +56,28 @@ export async function readResources(root:string,names?:Set<string>){
 }
 export async function saveResources(root:string,images:Resources){
   if(!images.size) return
-  const dir=(await folder(root,true))!
-  const owned:string[]=[]
+  const existing=await folder(root)
+  const dir=existing??(await folder(root,true))!
+  const owned=new CreatedFiles()
+  async function rollback(){
+    await owned.rollback()
+    if(!existing) await fs.rmdir(dir).catch(()=>{})
+  }
   try {
     for(const [name,bytes] of images){
       if(!imageName.test(name)) throw Error('Проверьте имя изображения.')
       checkImage(bytes)
       const path=join(dir,name)
       try {
-        const handle=await fs.open(path,'wx')
-        owned.push(path)
-        try {await handle.writeFile(bytes)} finally {await handle.close()}
+        await owned.write(path,bytes)
       } catch(e) {
         if((e as NodeJS.ErrnoException).code!=='EEXIST'||!(await readImage(path)).bytes.equals(bytes))
           throw Error('Не удалось записать изображение '+name+'. Проверьте имя и права доступа.')
       }
     }
+    return rollback
   } catch(e) {
-    for(const file of owned) await fs.unlink(file).catch(()=>{})
+    await rollback()
     throw e
   }
 }

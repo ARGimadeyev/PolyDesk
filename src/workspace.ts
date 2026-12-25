@@ -112,14 +112,16 @@ export class Workspace {
       filters:[{name:'ZIP',extensions:['zip']}]})
     if(selected.canceled || !this.canDiscard()) return
     const {readArchive}=await import('./archive.js')
-    const {data,revision,pdf,tests,resources}=await readArchive(selected.filePaths[0])
+    const {data,revision,pdf,tests,resources,skipped}=await readArchive(selected.filePaths[0])
     const folder=await this.library.ensureFolder(app.getPath('documents'))
     const choice=dialog.showMessageBoxSync(this.win,{type:'question',message:data.title,
       detail:'Ревизия '+(revision??'—')+' · Примеров: '+data.examples.length+
         '\nЯзыки: '+[data.book?.primary??'russian',...Object.keys(data.book?.translations??{})].join(', ')+
         '\nВходов: '+[...tests.files.keys()].filter(k=>!k.endsWith('.a')).length+' · Ответов: '+
         [...tests.files.keys()].filter(k=>k.endsWith('.a')).length+
-        '\nПеренесём тексты, лимиты, примеры и числовые пары tests/NN и NN.a. Изображений: '+resources.size+'. Решения и другие пути остаются в ZIP.'+'\nНовая задача в '+folder,
+        '\nПеренесём тексты, лимиты, примеры и числовые пары tests/NN и NN.a. Изображений: '+resources.size+'.'+
+        '\nДополнительных файлов: '+(tests.materials?.entries.size??0)+'. Программы не запускаются.'+
+        (skipped?'\nГотовые PDF и HTML не экспортируются: '+skipped+'.':'')+'\nНовая задача в '+folder,
       buttons:['Отмена','Импортировать'],cancelId:0,defaultId:1})
     if(choice!==1) return
     const project=await this.createLocal(data,undefined,tests,data.title,resources)
@@ -412,7 +414,8 @@ export class Workspace {
       if(revision!==remote.revision) throw Error('Ревизия архива не совпадает с задачей.')
       checkImportTests(tests,count)
       tests.digests=new Map()
-      let message='Импортировано тестов: '+count+'.'
+      const editable=[...tests.files.keys()].filter(name=>!name.endsWith('.a')).length
+      let message='Импортировано тестов: '+editable+'. Дополнительных файлов: '+(tests.materials?.entries.size??0)+'.'
       if(!existing){
         if(remote.book) try {
           const packages=data.book?.packages?.length?data.book.packages:await api.statementPackages()
@@ -425,7 +428,15 @@ export class Workspace {
         undefined,tests,'polygon-'+remote.id,resources)
       if(existing){
         ensureDisk(project,await openProject(project.root))
-        await installTests(project.root,tests,undefined,true)
+        const {installMaterials}=await import('./materials.js')
+        const rollback=await installMaterials(project.root,tests)
+        try {
+          const undoImages=await saveResources(project.root,resources)
+          try {
+            if(resources.size) await readResources(project.root)
+            await installTests(project.root,tests,undefined,true)
+          } catch(e){await undoImages?.();throw e}
+        } catch(e){await rollback?.();throw e}
       }
       try {
         await this.store.bindTests(project.root,identity,packageSnapshot(tests,remote.revision))

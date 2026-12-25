@@ -1,0 +1,8 @@
+<problem short-name="sum">
+  <judging/>
+  <files>
+    <resources>
+      <file path="files/answer.txt"/>
+    </resources>
+  </files>
+</problem>
