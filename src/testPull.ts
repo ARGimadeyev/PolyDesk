@@ -78,7 +78,9 @@ function pairs(rows:Row[],files:Map<string,string>){
 function align(base:Pair[],items:Pair[]){
   const keys=items.map<number|undefined>(()=>undefined)
   const used=new Set<number>()
-  function match(signature:(p:Pair)=>string){
+  let missingDuplicates=false
+  const ambiguous=()=>Error('Неоднозначная перенумерация тестов. Разделите замену и перестановку или уточните описания тестов и сравните заново.')
+  function match(signature:(p:Pair)=>string,exact=false){
     const positions=new Map<string,number>(),seen=new Set<string>(),repeated=new Set<string>()
     for(const [i,pair] of base.entries()){
       if(used.has(i)) continue
@@ -92,21 +94,45 @@ function align(base:Pair[],items:Pair[]){
       if(seen.has(key)) repeated.add(key)
       seen.add(key)
     }
+    // Equal API rows can carry different, local-only XML attributes. Preserve
+    // them by position only if the entire set of duplicate positions is stable.
+    if(exact&&repeated.size){
+      for(const [i,pair] of base.entries()){
+        const key=signature(pair)
+        if(!repeated.has(key)) continue
+        if(!seen.has(key)) missingDuplicates=true
+        else if(!equal(pair,items[i])) throw ambiguous()
+      }
+    }
     for(const [i,pair] of items.entries()){
       if(keys[i]!==undefined) continue
       const key=signature(pair),pos=positions.get(key)
-      if(pos===undefined||repeated.has(key)) continue
+      if(pos===undefined) continue
+      if(repeated.has(key)){
+        if(!exact) continue
+        if(!equal(pair,base[i])) throw ambiguous()
+        keys[i]=i
+        used.add(i)
+        continue
+      }
       keys[i]=pos
       used.add(pos)
     }
     return repeated
   }
-  match(p=>JSON.stringify([p.input,p.answer,p.method,p.cmd,p.group,p.points,p.description,p.sample]))
+  match(p=>JSON.stringify([p.input,p.answer,p.method,p.cmd,p.group,p.points,p.description,p.sample]),true)
   match(p=>JSON.stringify([p.input,p.answer]))
   const repeated=match(p=>p.input)
+  // Whole duplicate sets can disappear, but an unmatched replacement cannot
+  // inherit the XML of an arbitrary member of such a set.
+  if(missingDuplicates&&keys.includes(undefined)) throw ambiguous()
   if(items.length!==base.length&&items.some((p,i)=>keys[i]===undefined&&repeated.has(p.input)))
-    throw Error('Неоднозначная перенумерация одинаковых входов. Уточните описания тестов и сравните заново.')
-  return keys.map((key,i)=>key??(i<base.length&&!used.has(i)?i:base.length+i))
+    throw ambiguous()
+  const result=keys.map((key,i)=>key??(i<base.length&&!used.has(i)?i:base.length+i))
+  // An unmatched addition and deletion could be one moved and edited test.
+  const retained=result.filter(key=>key<base.length).length
+  if(retained<base.length&&retained<items.length) throw ambiguous()
+  return result
 }
 
 function describe(item:Pair|Group|undefined){
@@ -115,6 +141,38 @@ function describe(item:Pair|Group|undefined){
     item.group&&'группа '+item.group,item.points&&'баллы '+item.points,item.sample?'пример':'закрытый',
     item.cmd||item.method,item.description].filter(Boolean).join(' · ')
   return [item.name,item.pointsPolicy,item.feedbackPolicy,item.points,item.dependencies.join(', ')].filter(Boolean).join(' · ')
+}
+
+// Compare only shared names. Keep each side's extra groups after their nearest
+// preceding shared group, including groups retained by a dependency.
+function orderGroups(base:Group[],local:Group[],server:Group[],picked:Map<string,Group>,
+  report:{mine:string[];theirs:string[]},choose:(id:string,label:string,left:string,right:string)=>boolean){
+  const names=(groups:Group[])=>groups.map(g=>g.name)
+  const before=names(base),mine=names(local),theirs=names(server)
+  if(!equal(mine,before)) report.mine.push('Порядок групп: '+(mine.join(', ')||'пусто'))
+  if(!equal(theirs,before)) report.theirs.push('Порядок групп: '+(theirs.join(', ')||'пусто'))
+  const here=new Set(mine),there=new Set(theirs)
+  const shared=(name:string)=>here.has(name)&&there.has(name)
+  const old=before.filter(shared),left=mine.filter(shared),right=theirs.filter(shared)
+  const useServer=!equal(right,old)&&!equal(left,right)&&
+    (equal(left,old)||choose('groupOrder','Порядок общих групп',left.join(', '),right.join(', ')))
+  const after=new Map<string,string[]>()
+  for(const list of [mine,theirs]){
+    let anchor=''
+    for(const name of list){
+      if(shared(name)) anchor=name
+      else if(picked.has(name)){
+        if(!after.has(anchor)) after.set(anchor,[])
+        after.get(anchor)!.push(name)
+      }
+    }
+  }
+  const result:Group[]=[]
+  for(const name of ['',...(useServer?right:left)]){
+    if(name) result.push(picked.get(name)!)
+    for(const extra of after.get(name)??[]) result.push(picked.get(extra)!)
+  }
+  return result
 }
 
 function combine(base:TestSnapshot,state:Awaited<ReturnType<typeof readTestState>>,disk:Awaited<ReturnType<typeof testDisk>>,
@@ -184,7 +242,8 @@ function combine(base:TestSnapshot,state:Awaited<ReturnType<typeof readTestState
     pending.push(...group.dependencies)
   }
   const remoteRows=remote.rows.map((row,i)=>({...row,id:state.ids[localIndex.get(theirs[i])??-1]??''}))
-  return {report,rows,groups:[...picked.values()],sources,remoteRows}
+  const groups=orderGroups(base.groups,state.sheet.groups,remote.groups,picked,report,choose)
+  return {report,rows,groups,sources,remoteRows}
 }
 
 export async function compareSet(api:Api,p:Project,remote:Remote,base:TestSnapshot,apply?:{

@@ -147,13 +147,14 @@ async function test(){
     const folder=path.join(dir,'polygon-125/tests')
     await app.evaluate(()=>{
       const previous=globalThis.fetch
+      globalThis.pullGroups=['A','B'].map(name=>({name,pointsPolicy:'EACH_TEST',feedbackPolicy:'COMPLETE',dependencies:[]}))
       globalThis.fetch=async(url,options)=>{
         const method=url.split('/').pop()
         const ok=result=>Response.json({status:'OK',result})
         if(method==='problems.list') return ok([{id:125,name:'same',owner:'me',revision:7,workingCopyRevision:7,modified:true,accessType:'OWNER'}])
         if(method==='problem.tests') return ok([{index:1,manual:true,useInStatements:false,inputBase64:'NyA4Cg=='}])
         if(method==='problem.testAnswer') return new Response('15\n')
-        if(method==='problem.viewTestGroup') return ok([])
+        if(method==='problem.viewTestGroup') return ok(globalThis.pullGroups)
         return previous(url,options)
       }
     })
@@ -168,6 +169,14 @@ async function test(){
     await page.locator('#panel').waitFor({state:'hidden'})
     assert.equal(await fs.readFile(path.join(folder,'01'),'utf8'),'7 8\n')
     assert.equal(await fs.readFile(path.join(folder,'01.a'),'utf8'),'15\n')
+    await app.evaluate(()=>{globalThis.pullGroups.reverse()})
+    await click('tasks')
+    await click('transfer')
+    await click('compareTests')
+    await page.getByText('Порядок групп: B, A',{exact:true}).waitFor()
+    await click('pullTests')
+    await page.locator('#panel').waitFor({state:'hidden'})
+    assert.match(await fs.readFile(path.join(folder,'judging.xml'),'utf8'),/<group name="B"[^>]*\/>\s*<group name="A"/)
     await fs.writeFile(path.join(folder,'judging.xml'),'<judging><testset name="tests"><tests><test/><test/></tests></testset></judging>')
     await fs.writeFile(path.join(folder,'01'),'7 8\n')
     await fs.writeFile(path.join(folder,'01.a'),'')
