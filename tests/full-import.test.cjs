@@ -779,3 +779,38 @@ test('решение оставить правку после удаления �
   assert.equal(await read('02.a'),'IDE')
   assert.match(await read('judging.xml'),/<group name="B"/)
 })
+
+test('удаление группы в Polygon требует выбора при локальной правке только баллов',async t=>{
+  const {act,groups,rows,write,read}=await syncedTests(t)
+  const xml=(await read('judging.xml')).replace('<group name="B"','<group name="B" points="50"')
+  await write('judging.xml',xml)
+  rows[1].group='A'
+  groups.pop()
+  await act('polygon')
+  const plan=await act('compareTests')
+  assert.deepEqual(plan.conflicts.map(c=>c.id),['group:B'])
+  assert.match(plan.conflicts[0].local,/50/)
+  await assert.rejects(act('pullTests',{}),/вариант/)
+  assert.equal(await read('judging.xml'),xml)
+  await act('compareTests')
+  await act('pullTests',{'group:B':'local'})
+  assert.match(await read('judging.xml'),/<group name="B" points="50"/)
+  assert.match(await read('judging.xml'),/<test method="manual" group="A" extra="keep"/)
+})
+
+test('при конфликте баллов можно подтвердить удаление группы и восстановить баллы из истории',async t=>{
+  const {act,groups,rows,write,read,workspace,remote}=await syncedTests(t)
+  const xml=(await read('judging.xml')).replace('<group name="B"','<group name="B" points="50"')
+  await write('judging.xml',xml)
+  rows[1].group='A'
+  groups.pop()
+  await act('polygon')
+  await act('compareTests')
+  await act('pullTests',{'group:B':'other'})
+  assert.doesNotMatch(await read('judging.xml'),/<group name="B"/)
+  const {id:version}=(await act('testHistory')).list[0]
+  const request={draft:remote.data,version}
+  await workspace.handle('testVersion',request)
+  await workspace.handle('restoreTests',request)
+  assert.equal(await read('judging.xml'),xml)
+})

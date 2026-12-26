@@ -166,11 +166,11 @@ function combine(base:TestSnapshot,state:Awaited<ReturnType<typeof readTestState
   const b=byName(base.groups),l=byName(state.sheet.groups),r=byName(remote.groups)
   const picked=new Map<string,Group>()
   for(const name of new Set([...l.keys(),...r.keys(),...b.keys()])){
-    const local=l.get(name),prior=b.get(name)
-    // Polygon exposes the score policy but not the numeric group total.
-    const comparable=local&&prior?{...local,points:prior.points}:local
-    if(local&&prior&&local.points!==prior.points) report.mine.push('Группа '+name+' · локальные баллы '+(local.points||'—'))
-    const group=merge('group:'+name,'Группа '+name,prior,comparable,r.get(name))
+    const local=l.get(name),prior=b.get(name),server=r.get(name)
+    // A policy change can coexist with local points, but a deletion would discard them.
+    const comparable=local&&prior&&server?{...local,points:prior.points}:local
+    if(local&&prior&&server&&local.points!==prior.points) report.mine.push('Группа '+name+' · локальные баллы '+(local.points||'—'))
+    const group=merge('group:'+name,'Группа '+name,prior,comparable,server)
     if(group) picked.set(name,{...group,id:local?name:'',points:local?.points??group.points})
   }
   // Retain the dependency closure of rows kept after a delete/edit conflict.
