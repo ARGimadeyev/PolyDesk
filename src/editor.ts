@@ -258,10 +258,11 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
   try {
     await autoSaving
     const args=request(action,version)
+    if(action==='updateTests') args.update=version
     if(pages) args.pages=pages
     if(action==='saveTests') args.sheet=testSheet
     if(unnamedDraft) args.draft.title='Новая задача'
-    if(action==='compareTests'||action==='pullTests'||action==='reviewTest'||action==='pushTest'||action==='transfer'||action==='polygon'||action==='download'||action==='push'||action==='pushCommit'||action==='commit'||action==='package') notice('Связь с Polygon…')
+    if(action==='compareTests'||action==='pullTests'||action==='updateTests'||action==='reviewTest'||action==='pushTest'||action==='transfer'||action==='polygon'||action==='download'||action==='push'||action==='pushCommit'||action==='commit'||action==='package') notice('Связь с Polygon…')
     const reply=await window.desk.run(action,args)
     notice('')
     if(!reply){

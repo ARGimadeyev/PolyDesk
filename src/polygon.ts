@@ -6,9 +6,17 @@ import {checkImage,imageName} from './resources'
 import type {Book} from './book'
 import {languageChanges,remoteBook,resolveLanguages} from './languageSync'
 type Params=Record<string,string>
+export class GroupsDisabledError extends Error {
+  constructor(){super('В Polygon отключены группы тестов. Проверьте настройки набора перед обменом группами.')}
+}
 class RateLimitError extends Error {
   constructor(){super('Polygon · HTTP 429. Слишком много запросов. Подождите и сравните задачу заново.')}
 }
+const retryReads=new Set(['problems.list','problem.info','problem.statements','problem.tests',
+  'problem.viewTestGroup','problem.testInput','problem.testAnswer','problem.packages'])
+// Workspace creates a new client for each action. Reserve list requests across
+// clients so switching from comparison to Pull cannot burst ownership checks.
+let nextList=0
 export type Credentials={id:string; key:string; secret:string; pin?:string}
 export type Remote={
   id:number; name:string; owner:string; revision:number; working:number|null; modified:boolean
@@ -27,16 +35,19 @@ export function signed(method:string, values:Params, key:string, secret:string,
 }
 
 export class Polygon {
-  private last=0
+  private last=-400
   constructor(private auth:Credentials) {
     if(!/^[1-9]\d{0,14}$/.test(auth.id) || !auth.key || !auth.secret)
       throw Error('Введите ID задачи, ключ и секрет API Polygon.')
   }
-  private async request(method:string,values:Params,file?:Buffer) {
+  private async request(method:string,values:Params,file?:Buffer,retry=true):Promise<Response> {
     const {key,secret,pin}=this.auth
     const params=pin && method!=='problems.list' ? {...values,pin} : values
-    await new Promise(resolve=>setTimeout(resolve,Math.max(0,400-(Date.now()-this.last))))
-    this.last=Date.now()
+    const now=performance.now()
+    const start=Math.max(now,this.last+400,method==='problems.list'?nextList:0)
+    if(method==='problems.list') nextList=start+1100
+    await new Promise(resolve=>setTimeout(resolve,start-now))
+    this.last=performance.now()
     const signedParams=signed(method,params,key,secret,undefined,undefined,file)
     let body:URLSearchParams|FormData=signedParams
     if(file){
@@ -49,7 +60,13 @@ export class Polygon {
       method:'POST',body,redirect:'error',
       signal:AbortSignal.timeout(method==='problem.package'?300000:25000),credentials:'omit'
     })
-    if(response.status===429) throw new RateLimitError()
+    if(response.status===429){
+      await response.body?.cancel().catch(()=>{})
+      const delay=Number(response.headers.get('retry-after')??(method==='problems.list'?8:2))
+      if(!retry||file||!retryReads.has(method)||!Number.isFinite(delay)||delay>10) throw new RateLimitError()
+      await new Promise(resolve=>setTimeout(resolve,Math.max(2,delay)*1000))
+      return this.request(method,values,undefined,false)
+    }
     return response
   }
   async call(method:string,values:Params,file?:Buffer) {
@@ -60,6 +77,8 @@ export class Polygon {
     try { body=(limited?JSON.parse(limited.toString('utf8')):await response.json()) as {status:string;result:unknown;comment?:string} }
     catch { throw Error('Polygon не вернул JSON. HTTP '+response.status) }
     if(!response.ok || body.status!=='OK') {
+      if(method==='problem.viewTestGroup'&&response.status===400&&body.status==='FAILED'&&
+        body.comment==='testset: Test groups are disabled for the specified testset') throw new GroupsDisabledError()
       const why = /pin/i.test(body.comment??'')?'Проверьте PIN.':
         /signature|apiKey|apiSig/i.test(body.comment??'')?'Проверьте ключ, секрет и часы компьютера.':'Проверьте данные и доступ к задаче.'
       throw Error(method+' · HTTP '+response.status+'. '+why)

@@ -10,7 +10,8 @@ const {createProject}=require('../dist/project')
 // Each test gets a disposable profile. No Electron windows or Polygon requests.
 let profile
 const electron=require.resolve('electron')
-require.cache[electron]={loaded:true,exports:{app:{getPath:()=>profile}}}
+const dialog={showMessageBoxSync:()=>1}
+require.cache[electron]={loaded:true,exports:{dialog,app:{getPath:()=>profile}}}
 const {Workspace}=require('../dist/workspace')
 delete require.cache[electron]
 
@@ -629,7 +630,7 @@ async function syncedTests(t,duplicate=false){
   const folder=join(root,'tests')
   const write=(name,value)=>fs.writeFile(join(folder,name),value)
   const read=name=>fs.readFile(join(folder,name),'utf8')
-  return {...f,rows,answers,groups,actions,act,write,read}
+  return {...f,rows,answers,groups,actions,act,write,read,draft}
 }
 
 test('Pull набора без новой ревизии объединяет разные тесты, ответы и группы и хранит серверную базу',async t=>{
@@ -961,4 +962,246 @@ test('изменение обоих описаний одинаковых тес
   rows[1].description='вторая правка'
   await act('polygon')
   await assert.rejects(act('compareTests'),/Неоднозначная перенумерация/)
+})
+
+function groupFailure(api,comment){
+  const {Polygon}=require('../dist/polygon')
+  const client=new Polygon({id:'5',key:'fake',secret:'fake'})
+  client.request=async()=>Response.json({status:'FAILED',comment},{status:400})
+  const call=api.call
+  api.call=(method,args)=>method==='problem.viewTestGroup'?client.call(method,args):call(method,args)
+}
+
+const disabled='testset: Test groups are disabled for the specified testset'
+
+test('Pull получает ответы при отключённых группах, остальные ошибки HTTP 400 не скрываются',async t=>{
+  const {act,rows,answers,api,read}=await syncedTests(t)
+  for(const row of rows) delete row.group
+  const original=api.call
+  api.call=(method,args)=>method==='problem.viewTestGroup'?[]:original(method,args)
+  await act('polygon')
+  await act('compareTests')
+  await act('pullTests',{})
+  answers[1]='6\r\n'
+  await act('polygon')
+  groupFailure(api,'testset: Another error')
+  await assert.rejects(act('compareTests'),/HTTP 400/)
+  groupFailure(api,disabled)
+  const plan=await act('compareTests')
+  assert.deepEqual(plan.conflicts,[])
+  assert.equal(plan.theirs.length,1)
+  await act('pullTests',{})
+  assert.equal(await read('02.a'),'6\r\n')
+  assert.deepEqual((await act('checkTests')).differences,[])
+})
+
+test('отключение групп в Polygon не считается удалением прежних групп',async t=>{
+  const {act,rows,api,read}=await syncedTests(t)
+  const xml=await read('judging.xml')
+  for(const row of rows) delete row.group
+  groupFailure(api,disabled)
+  await act('polygon')
+  await assert.rejects(act('compareTests'),/отключены группы/)
+  assert.equal(await read('judging.xml'),xml)
+})
+
+test('ответы и входы CRLF из API совпадают с LF в Linux ZIP, содержимое из IDE сохраняется',async t=>{
+  const {act,rows,answers,write,read}=await syncedTests(t)
+  for(const row of rows) row.inputBase64=Buffer.from(Buffer.from(row.inputBase64,'base64').toString().replace('\n','\r\n')).toString('base64')
+  answers.splice(0,2,'3\r\n','5\r\n')
+  await act('polygon')
+  const plan=await act('compareTests')
+  assert.deepEqual(plan.theirs,[])
+  await write('01.a','IDE\r\n')
+  rows.reverse().forEach((row,i)=>row.index=i+1)
+  answers.reverse()
+  const changed=await act('compareTests')
+  assert.deepEqual(changed.conflicts,[])
+  await act('pullTests',{})
+  assert.equal(await read('02.a'),'IDE\r\n')
+  assert.equal(await read('01.a'),'5\n')
+  assert.equal(await read('02'),'1 2\n')
+  assert.deepEqual((await act('checkTests')).differences,['Изменён 02.a'])
+})
+
+test('Pull сохраняет новые байты и не принимает двоичные данные за вариант текста LF',async t=>{
+  const {act,rows,answers,read,root}=await syncedTests(t)
+  rows[0].inputBase64=Buffer.from('1 3\r\n').toString('base64')
+  answers[0]=Buffer.from([0,13,10,255])
+  await act('polygon')
+  await act('compareTests')
+  await act('pullTests',{})
+  assert.equal(await read('01'),'1 3\r\n')
+  assert.deepEqual(await fs.readFile(join(root,'tests/01.a')),answers[0])
+})
+
+test('целые баллы API не меняют десятичную запись XML из пакета Polygon',async t=>{
+  const {act,rows,read,write,workspace,root}=await syncedTests(t)
+  const xml=(await read('judging.xml')).replace('group="A" sample','group="A" points="0.0" sample').replace('group="B" extra','group="B" points="30.0" extra')
+  await write('judging.xml',xml)
+  const base=await workspace.store.testBase(root)
+  base.rows[0].points='0.0'
+  base.rows[1].points='30.0'
+  await workspace.store.bindTests(root,'key/5',base)
+  rows[0].points=0
+  rows[1].points=30
+  await act('polygon')
+  const plan=await act('compareTests')
+  assert.deepEqual(plan.theirs,[])
+  rows[0].points=0.25
+  const next=await act('compareTests')
+  assert.equal(next.theirs.length,1)
+  await act('pullTests',{})
+  assert.equal(await read('judging.xml'),xml.replace('points="0.0"','points="0.25"'))
+})
+
+test('перестановка одинаковых пар с разными баллами API переносит XML нужного теста',async t=>{
+  const {act,rows,read,write,workspace,root}=await syncedTests(t,'identical')
+  await write('judging.xml',(await read('judging.xml')).replace('sample="true"','sample="true" points="10.0"').replace('extra="keep"','extra="keep" points="20.0"'))
+  const base=await workspace.store.testBase(root)
+  base.rows[0].points='10.0'
+  base.rows[1].points='20.0'
+  await workspace.store.bindTests(root,'key/5',base)
+  rows[0].points=20
+  rows[1].points=10
+  await act('polygon')
+  const plan=await act('compareTests')
+  assert.deepEqual(plan.theirs,['Порядок: 02, 01'])
+  await act('pullTests',{})
+  assert.match(await read('judging.xml'),/extra="keep" points="20.0"[\s\S]+points="10.0"/)
+})
+
+test('новый ответ сохраняет CRLF при совпадении текста с ответом другого теста',async t=>{
+  const {act,answers,read}=await syncedTests(t)
+  answers[1]='3\r\n'
+  await act('polygon')
+  await act('compareTests')
+  await act('pullTests',{})
+  assert.equal(await read('02.a'),'3\r\n')
+})
+
+async function changedSet(t){
+  const f=await syncedTests(t)
+  const {act,api,remote,workspace,rows,answers,groups,write,read}=f
+  const calls=[]
+  const original=api.call
+  api.call=async(method,args)=>{
+    if(!method.startsWith('problem.save')) return original(method,args)
+    calls.push({method,args})
+    remote.modified=true
+    if(method==='problem.saveTest'){
+      assert.equal(args.testIndex,'2')
+      if(args.testInput){
+        rows[1].inputBase64=Buffer.from(args.testInput.replace(/\r?\n/g,'\r\n')).toString('base64')
+        answers[1]='15\r\n'
+      }
+      if(args.testGroup) rows[1].group=args.testGroup
+      if(args.testDescription) rows[1].description=args.testDescription
+    } else if(method==='problem.saveTestGroup'){
+      assert.equal(args.group,'B')
+      groups[1].feedbackPolicy=args.feedbackPolicy
+    } else assert.fail(method)
+  }
+  await write('02','7 8\n')
+  await write('02.a','15\n')
+  await write('judging.xml',(await read('judging.xml')).replace('name="B" points-policy="each-test" feedback-policy="complete"','name="B" points-policy="each-test" feedback-policy="none"'))
+  await act('polygon')
+  const send=update=>workspace.handle('updateTests',{auth:{id:'5'},draft:f.draft,update})
+  return {...f,send,calls}
+}
+
+test('выборочный Push изменяет закрытый вход, сверяет ответ и оставляет настройки группы для следующего шага',async t=>{
+  const {act,send,read,calls}=await changedSet(t)
+  const plan=await act('compareTests')
+  assert.deepEqual(plan.updates.map(x=>x.key),['row:1','group:B'])
+  await send('row:1')
+  assert.deepEqual(calls,[{method:'problem.saveTest',args:{problemId:'5',testset:'tests',testIndex:'2',testInput:'7 8\n'}}])
+  assert.equal(await read('02.a'),'15\n')
+  await act('polygon')
+  const next=await act('compareTests')
+  assert.deepEqual(next.theirs,[])
+  assert.deepEqual(next.updates.map(x=>x.key),['group:B'])
+  await send('group:B')
+  assert.deepEqual(calls[1],{method:'problem.saveTestGroup',args:{problemId:'5',testset:'tests',group:'B',feedbackPolicy:'NONE'}})
+  assert.deepEqual((await act('checkTests')).differences,[])
+})
+
+test('Push не принимает произвольный номер, изменения IDE, устаревшие данные и отмену',async t=>{
+  const {act,send,write,calls,rows}=await changedSet(t)
+  await act('compareTests')
+  await assert.rejects(send('row:0'),/Выберите|недоступ/)
+  await act('compareTests')
+  await write('02','поздно')
+  await assert.rejects(send('row:1'),/изменил|устарел/)
+  await act('compareTests')
+  rows[1].description='new'
+  await assert.rejects(send('row:1'),/изменил|устарел/)
+  assert.deepEqual((await act('compareTests')).updates,[])
+  delete rows[1].description
+  await act('compareTests')
+  t.mock.method(dialog,'showMessageBoxSync',()=>0)
+  assert.equal(await send('row:1'),undefined)
+  assert.deepEqual(calls,[])
+})
+
+test('Push не повторяет запись после потери ответа и не обновляет базу после сторонней правки',async t=>{
+  const {act,send,calls,workspace,root,api,rows}=await changedSet(t)
+  const base=await workspace.store.testBase(root)
+  const call=api.call
+  api.call=async(method,args)=>{
+    const value=await call(method,args)
+    if(method==='problem.saveTest') rows[0].description='side effect'
+    return value
+  }
+  await act('compareTests')
+  await assert.rejects(send('row:1'),/Проверьте черновик/)
+  assert.deepEqual(await workspace.store.testBase(root),base)
+  assert.equal(calls.length,1)
+  await assert.rejects(send('row:1'),/сравн/i)
+  assert.equal(calls.length,1)
+})
+
+test('Push сохраняет отдельное отличие XML из IDE при изменении политики группы',async t=>{
+  const {act,read,write,send}=await changedSet(t)
+  await write('judging.xml',(await read('judging.xml')).replace('extra="keep"','extra="IDE"'))
+  await act('compareTests')
+  await send('group:B')
+  assert.deepEqual((await act('checkTests')).differences,['Изменён 02','Изменён 02.a','Изменён judging.xml'])
+  assert.match(await read('judging.xml'),/extra="IDE"/)
+})
+
+test('Push проверяет правку в том же черновике после последней проверки владельца',async t=>{
+  const {act,api,calls,remote,send,rows}=await changedSet(t)
+  remote.modified=true
+  await act('polygon')
+  await act('compareTests')
+  const summary=api.summary
+  let count=0
+  api.summary=async()=>{
+    if(++count===3) rows[1].description='late change'
+    return summary()
+  }
+  await assert.rejects(send('row:1'),/изменил|устарел/)
+  assert.deepEqual(calls,[])
+})
+
+test('изменение только описания теста не переписывает его вход и ответ',async t=>{
+  const {act,write,read,send,calls}=await changedSet(t)
+  await write('02','2 3\n')
+  await write('02.a','5\n')
+  await write('judging.xml',(await read('judging.xml')).replace('extra="keep"','extra="keep" description="two"'))
+  await act('compareTests')
+  await send('row:1')
+  assert.deepEqual(calls,[{method:'problem.saveTest',args:{problemId:'5',testset:'tests',testIndex:'2',testDescription:'two'}}])
+  assert.equal(await read('02.a'),'5\n')
+})
+
+test('несовпадающий ответ Polygon не скрывается после Push входа',async t=>{
+  const {act,write,send,calls,workspace,root}=await changedSet(t)
+  await write('02.a','999\n')
+  const base=await workspace.store.testBase(root)
+  await act('compareTests')
+  await assert.rejects(send('row:1'),/ответ .a/)
+  assert.equal(calls.length,1)
+  assert.deepEqual(await workspace.store.testBase(root),base)
 })

@@ -23,6 +23,7 @@ import {languageDiff,resolveLanguages,languageChanges} from './languageSync'
 type Preview = {
   test?:Awaited<ReturnType<typeof reviewTest>>
   setRevision?:string
+  updates?:import('./testUpdate').Update[]
   translations?:ReturnType<typeof languageDiff>
   source:'history'|'disk'|'polygon'
   supplement?:LocalExamples
@@ -37,6 +38,7 @@ type Preview = {
 export type Request = {
   draft:Fields & LocalExamples
   version?:string
+  update?:string
   pages?:import('./testFiles').TestPages
   choices?:Choices
   selected?:Key[]
@@ -217,7 +219,7 @@ export class Workspace {
       throw Error('Сравнение устарело. Откройте его заново.')
     return plan
   }
-  private async transferSet(request:Request,p:Project,pull:boolean){
+  private async transferSet(request:Request,p:Project,action:string){
     const plan=this.current(request,p)
     const {api,identity}=this.connect(request.auth)
     const {remote}=plan
@@ -227,17 +229,30 @@ export class Workspace {
     if(!base) throw Error('Общей версии тестов нет. Для сравнения нужен импорт полного пакета по ID.')
     ensureDisk(plan.disk,await openProject(p.root))
     const previous=plan.setRevision
+    const apply=action!=='compareTests'
+    if(apply&&!previous) throw Error('Сначала сравните набор тестов.')
+    const change=action==='updateTests'?plan.updates?.find(c=>c.key===request.update):undefined
+    if(action==='updateTests'){
+      if(!change) throw Error('Выберите доступную правку после сравнения.')
+      const choice=dialog.showMessageBoxSync(this.win,{type:'question',message:'Изменить черновик Polygon?',
+        detail:remote.owner+'/'+remote.name+' · #'+remote.id+' · r'+remote.revision+'\n'+change.label+'\n'+change.detail+
+          '\nОтвет .a и условие не отправляются. Ревизия не создаётся.',
+        buttons:['Отмена','Отправить правку'],cancelId:0,defaultId:0})
+      if(choice!==1) return
+    }
     plan.setRevision=undefined
-    if(pull&&!previous) throw Error('Сначала сравните набор тестов.')
-    const {revision,...report}=await compareSet(api,p,remote,base,pull?{
-      revision:previous!,choices:request.choices??{},history:this.testHistory(p),
+    plan.updates=undefined
+    const {revision,...report}=await compareSet(api,p,remote,base,apply?{
+      revision:previous!,choices:change?undefined:request.choices??{},update:change?.key,history:this.testHistory(p),
       bind:snapshot=>this.store.bindTests(p.root,identity,snapshot)
     }:undefined)
-    if(pull){
+    if(apply){
       this.preview=undefined
+      if(change) return {kind:'testSent' as const,message:change.label+' · правка проверена в черновике Polygon #'+remote.id+'. Для следующей правки сравните набор снова.'}
       return {kind:'testSent' as const,message:'Набор tests сохранён в папке. Проверьте примеры условия отдельно. В Polygon ничего не отправлено.'}
     }
     plan.setRevision=revision
+    plan.updates=report.updates
     return {kind:'setComparison' as const,remote,baseRevision:base.revision,...report}
   }
   private async testTransfer(request:Request,p:Project,send:boolean){
@@ -687,7 +702,7 @@ export class Workspace {
       case 'disk':case 'polygon':return this.compare(action,request,p)
       case 'reviewPull':case 'reviewPush':return this.review(request,p,action==='reviewPush')
       case 'commit':return this.commit(request,p)
-      case 'compareTests':case 'pullTests':return this.transferSet(request,p,action==='pullTests')
+      case 'compareTests':case 'pullTests':case 'updateTests':return this.transferSet(request,p,action)
       case 'reviewTest':case 'pushTest':return this.testTransfer(request,p,action==='pushTest')
       case 'accept':case 'push':case 'pushCommit':return this.apply(request,p,action)
       default:throw Error('Неизвестная операция.')

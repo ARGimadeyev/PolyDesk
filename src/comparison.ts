@@ -171,6 +171,18 @@ function showSetComparison(plan:Extract<Reply,{kind:'setComparison'}>){
     for(const line of lines) add(details,'p',line)
   }
   if(!mine.length&&!theirs.length) add(details,'p','Тесты и группы совпадают.')
+  if(plan.updates.length){
+    add(details,'h3','Push в черновик')
+    add(details,'p','Выберите одну правку. Перед записью PolyDesk ещё раз проверит набор. Ответ .a сверяется с Polygon и остаётся в папке.')
+    for(const entry of plan.updates){
+      const article=add(details,'article','')
+      add(article,'pre',entry.detail)
+      const button=add(article,'button','Отправить · '+entry.label)
+      button.onclick=()=>run('updateTests',entry.key)
+    }
+  } else if(!canPull&&mine.length){
+    add(details,'p','Нет доступных правок для Push. Проверьте порядок, группы и наличие .a. Отправить можно закрытый ручной тест или настройки существующей группы.')
+  }
   for(const item of conflicts){
     const article=add(details,'article','')
     add(article,'b',item.label)

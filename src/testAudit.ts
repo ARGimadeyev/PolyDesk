@@ -14,9 +14,10 @@ export function packageSnapshot(plan:TestPlan,revision:number){
   if(!plan.judging||!files||files.size!==plan.files.size) throw Error('Нет полного снимка тестов.')
   const ids=inputIds([...files.keys()])
   const metadata=testMetadata(ids,parseTestSet(parseJudging(plan.judging),ids))
-  return {revision,xmlHash:hash(plan.judging),files:[...files],...metadata}
+  return {revision,xml:plan.judging,xmlHash:hash(plan.judging),files:[...files],...metadata}
 }
-export type TestSnapshot=ReturnType<typeof packageSnapshot>
+// Profiles created before XML-aware Push only contain xmlHash.
+export type TestSnapshot=Omit<ReturnType<typeof packageSnapshot>,'xml'> & {xml?:string}
 
 function compare(base:TestSnapshot,sheet:TestSheet,files:Map<string,string>){
   const differences:string[]=[]

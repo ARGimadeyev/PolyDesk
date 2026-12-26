@@ -388,3 +388,28 @@ test('ограничение частоты Polygon без JSON не приво�
   await assert.rejects(api.call('problem.saveStatement',{problemId:'123',lang:'russian',legend:'Тест'}),/429.*запрос/i)
   assert.equal(requests,1)
 })
+
+test('после HTTP 429 чтение списка тестов повторяется один раз, постоянный лимит останавливает Pull',async t=>{
+  let requests=0
+  t.mock.method(global,'fetch',async()=>{
+    requests++
+    return requests===2?Response.json({status:'OK',result:[]}):new Response('Slow down',{status:429})
+  })
+  const api=new Polygon({id:'123',key:'key',secret:'secret'})
+  const read=()=>api.call('problem.tests',{problemId:'123',testset:'tests'})
+  assert.deepEqual(await read(),[])
+  assert.equal(requests,2)
+  await assert.rejects(read(),/429/)
+  assert.equal(requests,4)
+})
+
+test('проверки владельца из разных подключений PolyDesk выдерживают общий интервал',async t=>{
+  const times=[]
+  t.mock.method(global,'fetch',async()=>{
+    times.push(performance.now())
+    return Response.json({status:'OK',result:[{id:123}]})
+  })
+  const auth={id:'123',key:'key',secret:'secret'}
+  await Promise.all([new Polygon(auth).summary(),new Polygon(auth).summary()])
+  assert.ok(times[1]-times[0]>=950)
+})

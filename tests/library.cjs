@@ -152,7 +152,12 @@ async function test(){
         const method=url.split('/').pop()
         const ok=result=>Response.json({status:'OK',result})
         if(method==='problems.list') return ok([{id:125,name:'same',owner:'me',revision:7,workingCopyRevision:7,modified:true,accessType:'OWNER'}])
-        if(method==='problem.tests') return ok([{index:1,manual:true,useInStatements:false,inputBase64:'NyA4Cg=='}])
+        if(method==='problem.tests') return ok([{index:1,manual:true,useInStatements:false,
+          inputBase64:Buffer.from(globalThis.editedInput??'7 8\n').toString('base64')}])
+        if(method==='problem.saveTest'){
+          globalThis.editedInput=options.body.get('testInput')
+          return ok()
+        }
         if(method==='problem.testAnswer') return new Response('15\n')
         if(method==='problem.viewTestGroup') return ok(globalThis.pullGroups)
         return previous(url,options)
@@ -177,6 +182,14 @@ async function test(){
     await click('pullTests')
     await page.locator('#panel').waitFor({state:'hidden'})
     assert.match(await fs.readFile(path.join(folder,'judging.xml'),'utf8'),/<group name="B"[^>]*\/>\s*<group name="A"/)
+    await fs.writeFile(path.join(folder,'01'),'8 7\n')
+    await click('tasks')
+    await click('transfer')
+    await click('compareTests')
+    await page.getByRole('button',{name:'Отправить · Тест 01'}).click()
+    await page.locator('#panel').waitFor({state:'hidden',timeout:25000})
+    assert.equal(await app.evaluate(()=>globalThis.editedInput),'8 7\n')
+    assert.match(await app.evaluate(()=>globalThis.prompts.pop().detail),/#125.*\nТест 01/)
     await fs.writeFile(path.join(folder,'judging.xml'),'<judging><testset name="tests"><tests><test/><test/></tests></testset></judging>')
     await fs.writeFile(path.join(folder,'01'),'7 8\n')
     await fs.writeFile(path.join(folder,'01.a'),'')

@@ -73,7 +73,8 @@ function checkPoints(points:string){
   if(typeof points!=='string'||(points!==''&&(!/^\d+(?:\.\d+)?$/.test(points)||!Number.isFinite(Number(points)))))
     throw Error('Баллы должны быть неотрицательным числом. Дробную часть отделите точкой.')
 }
-function checkSheet(state:Snapshot,sheet:TestSheet){
+type XmlState=Pick<Snapshot,'set'|'tests'|'nodes'|'ids'|'groups'|'container'>
+function checkSheet(state:XmlState,sheet:TestSheet){
   checkIds(sheet.rows,new Set(state.ids))
   checkIds(sheet.groups,new Set(state.groups.keys()))
   const groups=new Map(sheet.groups.map(g=>[g.name,g]))
@@ -119,7 +120,7 @@ function attr(el:Element,key:string,value:string,implicit=''){
   if(value) el.setAttribute(key,value)
   else el.removeAttribute(key)
 }
-export function sheetXml(state:Snapshot,sheet:TestSheet){
+export function sheetXml(state:XmlState,sheet:TestSheet){
   checkSheet(state,sheet)
   const {set,tests,nodes,ids}=state
   const doc=set.ownerDocument!
