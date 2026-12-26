@@ -943,3 +943,22 @@ test('повторный Pull после сбоя записи базы сохр
   assert.deepEqual(await act('testHistory'),history)
   assert.deepEqual((await act('checkTests')).differences,['Изменён 02.a'])
 })
+
+test('после удаления и замены одинаковых тестов нельзя выбирать строку XML по номеру',async t=>{
+  const {act,rows,answers,read}=await syncedTests(t,'identical')
+  const xml=await read('judging.xml')
+  rows.pop()
+  rows[0].inputBase64=Buffer.from('other').toString('base64')
+  answers[0]='changed'
+  await act('polygon')
+  await assert.rejects(act('compareTests'),/Неоднозначная перенумерация/)
+  assert.equal(await read('judging.xml'),xml)
+})
+
+test('изменение обоих описаний одинаковых тестов не даёт определить их порядок',async t=>{
+  const {act,rows}=await syncedTests(t,'identical')
+  rows[0].description='первая правка'
+  rows[1].description='вторая правка'
+  await act('polygon')
+  await assert.rejects(act('compareTests'),/Неоднозначная перенумерация/)
+})

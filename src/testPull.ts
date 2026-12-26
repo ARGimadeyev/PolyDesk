@@ -78,6 +78,7 @@ function pairs(rows:Row[],files:Map<string,string>){
 function align(base:Pair[],items:Pair[]){
   const keys=items.map<number|undefined>(()=>undefined)
   const used=new Set<number>()
+  let missingDuplicates=false
   const ambiguous=()=>Error('Неоднозначная перенумерация тестов. Разделите замену и перестановку или уточните описания тестов и сравните заново.')
   function match(signature:(p:Pair)=>string,exact=false){
     const positions=new Map<string,number>(),seen=new Set<string>(),repeated=new Set<string>()
@@ -98,7 +99,9 @@ function align(base:Pair[],items:Pair[]){
     if(exact&&repeated.size){
       for(const [i,pair] of base.entries()){
         const key=signature(pair)
-        if(repeated.has(key)&&seen.has(key)&&!equal(pair,items[i])) throw ambiguous()
+        if(!repeated.has(key)) continue
+        if(!seen.has(key)) missingDuplicates=true
+        else if(!equal(pair,items[i])) throw ambiguous()
       }
     }
     for(const [i,pair] of items.entries()){
@@ -120,6 +123,9 @@ function align(base:Pair[],items:Pair[]){
   match(p=>JSON.stringify([p.input,p.answer,p.method,p.cmd,p.group,p.points,p.description,p.sample]),true)
   match(p=>JSON.stringify([p.input,p.answer]))
   const repeated=match(p=>p.input)
+  // Whole duplicate sets can disappear, but an unmatched replacement cannot
+  // inherit the XML of an arbitrary member of such a set.
+  if(missingDuplicates&&keys.includes(undefined)) throw ambiguous()
   if(items.length!==base.length&&items.some((p,i)=>keys[i]===undefined&&repeated.has(p.input)))
     throw ambiguous()
   const result=keys.map((key,i)=>key??(i<base.length&&!used.has(i)?i:base.length+i))
