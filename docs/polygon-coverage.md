@@ -1,6 +1,6 @@
 # Сравнение Polygon и PolyDesk
 
-Состояние на 25 декабря 2026 года. [Открытые задачи](known-issues.md) · [Проект меню «+»](insert-menu.md) · [Текущий формат папки](project-format.md)
+Состояние на 26 декабря 2026 года. [Открытые задачи](known-issues.md) · [Проект меню «+»](insert-menu.md) · [Текущий формат папки](project-format.md)
 
 Основа сравнения — экраны [Polygon](https://polygon.codeforces.com/), [официальная документация API](https://codeforces.github.io/polygon-misc/API), двуязычный ZIP и код PolyDesk. Проверки на сайте и имитации API разделены в [журнале](changes.md). Доступность команд зависит от прав и типа задачи.
 
@@ -37,6 +37,18 @@
 - [Рендеринг](https://codeforces.github.io/polygon-misc/API#problemrenderstatements) строит HTML и PDF по серверной рабочей копии. Использовать для явной сверки. Локальный предпросмотр текущего черновика остаётся автономным.
 - [Параметры теста](https://codeforces.github.io/polygon-misc/API#problemsavetest) включают представление примера. [Запись группы](https://codeforces.github.io/polygon-misc/API#problemsavetestgroup) меняет существующую группу. По документации новую группу создают добавлением теста в неё. Пустую локальную группу нельзя выдавать за успешно отправленную.
 - [Список методов](https://codeforces.github.io/polygon-misc/API#methods-for-problems) охватывает исходники, решения, настройки, предупреждения, материалы и рабочие копии. Для автоматического перевода, грамматических предложений и полного архива черновиков полей отдельные методы в проверенной документации не найдены.
+
+### Границы серверной проверки
+
+Возможности API на 26 декабря 2026 года для будущего этапа. Импорт и просмотр различий не должны запускать проверку или менять рабочую копию.
+
+- По [правилам API](https://codeforces.github.io/polygon-misc/API#methods-for-problems) даже чтение условия может создать или заменить утраченную рабочую копию. После проверки принадлежности задачи использовать только безопасные источники, например [problems.list](https://codeforces.github.io/polygon-misc/API#problemslist) и готовый пакет совпадающей ревизии для сравнения с опубликованной версией. Если черновик нельзя прочитать без побочного эффекта, показать его доступные признаки и пометить подробный diff как недоступный. Пакет не отражает неопубликованные изменения.
+- [problem.invocations](https://codeforces.github.io/polygon-misc/API#probleminvocations) перечисляет запуски текущей рабочей копии, включая проверки пакетов. [problem.invocation](https://codeforces.github.io/polygon-misc/API#probleminvocation) даёт сохранённые результаты по решениям и тестам. Показывать ID запуска, набор, вердикт, время и память. Полнота требует `FINISHED` и результата для каждой пары. Чтение требует READ и недоступно переводчикам. [problem.buildPackage](https://codeforces.github.io/polygon-misc/API#problembuildpackage) с `verify=true` запускает новую сборку с проверкой, требует WRITE и отдельного решения автора.
+- [problem.stresses](https://codeforces.github.io/polygon-misc/API#problemstresses) показывает последний запуск. [problem.runStresses](https://codeforces.github.io/polygon-misc/API#problemrunstresses) запускает асинхронно. Отмена, изменение конфигурации и добавление контртеста требуют отдельных действий. [problem.cautions](https://codeforces.github.io/polygon-misc/API#problemcautions) даёт предупреждения и сведения о готовности пакета. Для [problem.renderStatements](https://codeforces.github.io/polygon-misc/API#problemrenderstatements) проверять каждый язык и формат HTML/PDF, даже если общий статус OK. Эти методы не обеспечивают полного соответствия веб-интерфейсу.
+
+### Какие решения сравнили
+
+В [polygon-cli](https://github.com/kunyavskiy/polygon-cli/blob/f82176f8d81da6b054a78bd9b0b95a16dfd62b2a/polygon_cli/actions/diff.py) команда diff уже сопоставляет сохранённую, местную и серверную версии файла. В Polyman полезен [запуск чекера](https://github.com/HamzaHassanain/polyman/blob/e442f87beef2e63206a8ce347328b685dfbfd9d6/src/helpers/checker.ts). При отправке там предусмотрена [очистка набора](https://github.com/HamzaHassanain/polyman/blob/e442f87beef2e63206a8ce347328b685dfbfd9d6/src/helpers/remote/pushing.ts#L557). [Decagon](https://github.com/dyzets/decagon/blob/53773581b5f1b237bba36ed82fdcbad7f82692f2/src/main/sync.ts#L495-L521) пропускает совпавшие тесты, но удаляет отсутствующие локально индексы. В PolyDesk сохраняем [выборочную запись](architecture.md#критерии-обмена) с проверкой общей версии и явным подтверждением удаления.
 
 ### Тесты и группы в API
 

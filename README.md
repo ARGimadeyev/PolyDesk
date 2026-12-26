@@ -20,6 +20,6 @@ npm start
 
 ## Как продолжить работу
 
-Сначала прочитайте [правила проекта](AGENTS.md) и [карту кода](docs/architecture.md). Сверьте [приоритеты](docs/roadmap.md), [открытые задачи](docs/known-issues.md) и последние записи [журнала](docs/changes.md).
+Выберите сценарий в [карте кода](docs/architecture.md#с-чего-начать) и следуйте [правилам проекта](AGENTS.md). Полная проверка — `npm run test:all`. [План](docs/roadmap.md) · [Открытые задачи](docs/known-issues.md) · [Журнал](docs/changes.md)
 
 [Формат папки](docs/project-format.md) · [Импорт и синхронизация](docs/sync.md) · [Возможности API](docs/polygon-coverage.md)
