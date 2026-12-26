@@ -1,10 +1,15 @@
 import fs = require('node:fs/promises')
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {createHash} from 'node:crypto'
+import {createReadStream} from 'node:fs'
 import {isDeepStrictEqual as equal} from 'node:util'
-import type {Polygon,Remote} from './polygon'
+import {GroupsDisabledError,type Polygon,type Remote} from './polygon'
 import type {Project} from './project'
 import {checkOwner} from './testPush'
+import {updates,prepareUpdate} from './testUpdate'
+import {parseJudging} from './testFiles'
+import {parseTestSet} from './testGroups'
 import {readTestState,sheetXml,type TestSheet} from './testEditor'
 import {testDisk,TestHistory} from './testHistory'
 import type {TestSnapshot} from './testAudit'
@@ -22,14 +27,45 @@ const stale=()=>Error('Набор изменился после сравнени
 const invalid=()=>Error('Проверьте группы, команды и нумерацию тестов Polygon.')
 const params=(remote:Remote)=>({problemId:String(remote.id),testset:'tests'})
 
+// Linux packages use LF where the API serves CRLF. Only reuse a known text
+// representation if its digest matches the imported input (or answer) exactly.
+async function matchPackageText(path:string,temp:string,known:Set<string>){
+  const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true})
+  const digest=createHash('sha256')
+  const out=await fs.open(temp,'wx',0o600)
+  let carry=''
+  try {
+    for await(const bytes of createReadStream(path)){
+      const text=carry+decoder.decode(bytes,{stream:true})
+      carry=text.endsWith('\r')?'\r':''
+      const part=text.slice(0,text.length-carry.length)
+      if(/\0|\r(?!\n)|(?<!\r)\n/.test(part)) return
+      const lf=part.replace(/\r\n/g,'\n')
+      digest.update(lf)
+      await out.writeFile(lf)
+    }
+    if(carry||decoder.decode()) return
+  } catch(e){
+    if((e as NodeJS.ErrnoException).code==='ERR_ENCODING_INVALID_ENCODED_DATA') return
+    throw e
+  } finally {await out.close()}
+  const key=digest.digest('hex')
+  if(known.has(key)) return key
+}
+
 async function fetchSet(api:Api,remote:Remote,root:string,width:number,base:TestSnapshot){
   await checkOwner(api,remote)
   async function metadata(){
     const tests=await api.call('problem.tests',{...params(remote),noInputs:'false'}) as ApiTest[]
-    const groups=await api.call('problem.viewTestGroup',params(remote)) as ApiGroup[]
-    if(!Array.isArray(tests)||!Array.isArray(groups)||tests.length>100000||
-      new Set(groups.map(g=>g.name)).size!==groups.length) throw invalid()
-    return {tests,groups}
+    if(!Array.isArray(tests)||tests.length>100000) throw invalid()
+    let groups:ApiGroup[]
+    try {groups=await api.call('problem.viewTestGroup',params(remote)) as ApiGroup[]}
+    catch(e){
+      if(!(e instanceof GroupsDisabledError)||base.groups.length||tests.some(t=>t.group)) throw e
+      return {tests,groups:[],disabled:true}
+    }
+    if(!Array.isArray(groups)||new Set(groups.map(g=>g.name)).size!==groups.length) throw invalid()
+    return {tests,groups,disabled:false}
   }
   const first=await metadata()
   const rows:Row[]=[],dir=join(root,'tests')
@@ -62,8 +98,37 @@ async function fetchSet(api:Api,remote:Remote,root:string,width:number,base:Test
   if(!equal(first,await metadata())) throw stale()
   await checkOwner(api,remote)
   const files=(await testDisk(root)).files
-  return {rows,groups,files,metadata:hash(JSON.stringify(first))}
+  const rawHash=hash(JSON.stringify([...files]))
+  const inputs=new Set<string>(),answers=new Set<string>()
+  for(const [name,key] of base.files) (name.endsWith('.a')?answers:inputs).add(key)
+  const variants=new Map<string,string>()
+  for(const [name,key] of files){
+    const known=name.endsWith('.a')?answers:inputs
+    if(!known.size||known.has(key)) continue
+    const temp=join(root,'lf-'+name)
+    const matched=await matchPackageText(join(dir,name),temp,known)
+    if(matched) variants.set(name,matched)
+    else await fs.rm(temp,{force:true})
+  }
+  const prior=new Map(base.files)
+  const order=align(pairs(base.rows,prior),pairs(rows,new Map([...files,...variants])))
+  for(const [i,key] of order.entries()){
+    const old=base.rows[key]
+    if(!old) continue
+    for(const suffix of ['','.a']){
+      const name=rows[i].id+suffix,variant=variants.get(name)
+      if(variant&&variant===prior.get(old.id+suffix)){
+        await fs.rename(join(root,'lf-'+name),join(dir,name))
+        files.set(name,variant)
+      }
+    }
+    if(score(old.points)===score(rows[i].points)) rows[i].points=old.points
+  }
+  const recheck=async()=>{if(!equal(first,await metadata())) throw stale()}
+  return {rows,groups,files,order,metadata:hash(JSON.stringify([first,rawHash])),recheck}
 }
+
+const score=(points:string)=>points.replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'')
 
 function pairs(rows:Row[],files:Map<string,string>){
   return rows.map(({id,...row})=>{
@@ -101,7 +166,7 @@ function align(base:Pair[],items:Pair[]){
         const key=signature(pair)
         if(!repeated.has(key)) continue
         if(!seen.has(key)) missingDuplicates=true
-        else if(!equal(pair,items[i])) throw ambiguous()
+        else if(!items[i]||key!==signature(items[i])) throw ambiguous()
       }
     }
     for(const [i,pair] of items.entries()){
@@ -110,7 +175,7 @@ function align(base:Pair[],items:Pair[]){
       if(pos===undefined) continue
       if(repeated.has(key)){
         if(!exact) continue
-        if(!equal(pair,base[i])) throw ambiguous()
+        if(!base[i]||key!==signature(base[i])) throw ambiguous()
         keys[i]=i
         used.add(i)
         continue
@@ -120,7 +185,7 @@ function align(base:Pair[],items:Pair[]){
     }
     return repeated
   }
-  match(p=>JSON.stringify([p.input,p.answer,p.method,p.cmd,p.group,p.points,p.description,p.sample]),true)
+  match(p=>JSON.stringify([p.input,p.answer,p.method,p.cmd,p.group,score(p.points),p.description,p.sample]),true)
   match(p=>JSON.stringify([p.input,p.answer]))
   const repeated=match(p=>p.input)
   // Whole duplicate sets can disappear, but an unmatched replacement cannot
@@ -178,7 +243,7 @@ function orderGroups(base:Group[],local:Group[],server:Group[],picked:Map<string
 function combine(base:TestSnapshot,state:Awaited<ReturnType<typeof readTestState>>,disk:Awaited<ReturnType<typeof testDisk>>,
   remote:Awaited<ReturnType<typeof fetchSet>>,choices?:Choices){
   const before=pairs(base.rows,new Map(base.files)),local=pairs(state.sheet.rows,disk.files),other=pairs(remote.rows,remote.files)
-  const old=before.map((_,i)=>i),mine=align(before,local),theirs=align(before,other)
+  const old=before.map((_,i)=>i),mine=align(before,local),theirs=remote.order
   const report={mine:[] as string[],theirs:[] as string[],conflicts:[] as Conflict[]}
   function choose(id:string,label:string,left:string,right:string){
     report.conflicts.push({id,label,local:left,other:right})
@@ -241,13 +306,25 @@ function combine(base:TestSnapshot,state:Awaited<ReturnType<typeof readTestState
     picked.set(name,{...group,id:l.has(name)?name:''})
     pending.push(...group.dependencies)
   }
-  const remoteRows=remote.rows.map((row,i)=>({...row,id:state.ids[localIndex.get(theirs[i])??-1]??''}))
   const groups=orderGroups(base.groups,state.sheet.groups,remote.groups,picked,report,choose)
-  return {report,rows,groups,sources,remoteRows}
+  return {report,rows,groups,sources,stable:!orderHere&&!orderThere}
+}
+
+// Project supported changes onto the imported XML, never onto unsubmitted IDE
+// edits. For an older profile keep its last known hash if the XML has drifted.
+function serverXml(base:TestSnapshot,original:string|undefined,order:number[],rows:Row[],groups:Group[]){
+  const source=base.xml??original
+  if(!source||hash(source)!==base.xmlHash) return {xmlHash:base.xmlHash}
+  const ids=base.rows.map(r=>r.id)
+  const state=parseTestSet(parseJudging(source),ids)
+  const xml=sheetXml({...state,ids},{revision:'',
+    rows:rows.map((r,i)=>({...r,id:ids[order[i]]??''})),
+    groups:groups.map(g=>({...g,id:state.groups.has(g.name)?g.name:''}))})
+  return {xml,xmlHash:hash(xml)}
 }
 
 export async function compareSet(api:Api,p:Project,remote:Remote,base:TestSnapshot,apply?:{
-  revision:string;choices:Choices;history:TestHistory;bind:(snapshot:TestSnapshot)=>Promise<void>
+  revision:string;choices?:Choices;history:TestHistory;bind:(snapshot:TestSnapshot)=>Promise<void>;update?:string
 }){
   const state=await readTestState(p)
   if(p.readonly||state.set.getAttribute('name')!=='tests'||base.revision>remote.revision)
@@ -262,8 +339,35 @@ export async function compareSet(api:Api,p:Project,remote:Remote,base:TestSnapsh
     const revision=hash(JSON.stringify([p.root,base,remote.id,remote.revision,remote.modified,
       state.sheet.revision,[...disk.files],server.metadata,[...server.files]]))
     if(apply&&apply.revision!==revision) throw stale()
-    const {report,rows,groups,sources,remoteRows}=combine(base,state,disk,server,apply?.choices)
-    if(!apply) return {revision,...report}
+    const {report,rows,groups,sources,stable}=combine(base,state,disk,server,apply?.choices)
+    const changes=stable&&!report.theirs.length&&base.revision===remote.revision
+      ?updates(state.sheet,disk.files,server):[]
+    const options=changes.map(({key,label,detail})=>({key,label,detail}))
+    if(!apply) return {revision,...report,updates:options}
+    if(apply.update!==undefined){
+      const change=changes.find(c=>c.key===apply.update)
+      if(!change) throw stale()
+      const {expected,args}=await prepareUpdate(p.root,change,state.sheet,disk.files,server)
+      const snapshot:TestSnapshot={revision:remote.revision,files:[...expected.files],
+        ...serverXml(base,current.original,server.order,expected.rows,expected.groups),
+        rows:expected.rows,groups:expected.groups}
+      const verify=join(tmp,'verify')
+      await fs.mkdir(verify)
+      await checkOwner(api,remote)
+      await server.recheck()
+      if((await readTestState(p)).sheet.revision!==state.sheet.revision) throw stale()
+      try {
+        await api.call(change.method,{...params(remote),...args})
+        const saved=await fetchSet(api,{...remote,modified:true},verify,width,snapshot)
+        if(!equal(saved.rows,expected.rows)||!equal(saved.groups,expected.groups)||!equal(saved.files,expected.files))
+          throw stale()
+      } catch {
+        throw Error('Не удалось подтвердить запись, ответ .a или неизменность остальных тестов. Проверьте черновик Polygon и сравните заново. Запись не повторялась.')
+      }
+      try {await apply.bind(snapshot)}
+      catch {throw Error('Черновик Polygon обновлён, но общая версия не сохранена. Сравните набор заново.')}
+      return {revision,...report,updates:[]}
+    }
     const xml=sheetXml(state,{revision:state.sheet.revision,rows,groups})
     const paths=new Map<string,string>()
     for(const [name,key] of server.files) paths.set(key,join(tmp,'tests',name))
@@ -278,12 +382,11 @@ export async function compareSet(api:Api,p:Project,remote:Remote,base:TestSnapsh
     await fs.writeFile(xmlFile,xml,{flag:'wx'})
     paths.set(hash(xml),xmlFile)
     target.set('judging.xml',hash(xml))
-    const remoteGroups=server.groups.map(g=>({...g,id:state.groups.has(g.name)?g.name:''}))
-    const remoteXml=sheetXml(current,{revision:current.sheet.revision,rows:remoteRows,groups:remoteGroups})
+    const baseline=serverXml(base,current.original,server.order,server.rows,server.groups)
     await apply.history.replace(disk,target,(_name,key)=>paths.get(key)!)
     try {
-      await apply.bind({revision:remote.revision,xmlHash:hash(remoteXml),files:[...server.files],rows:server.rows,groups:server.groups})
+      await apply.bind({revision:remote.revision,...baseline,files:[...server.files],rows:server.rows,groups:server.groups})
     } catch {throw Error('Набор сохранён в папке, но общая версия не обновлена. Сравните заново.')}
-    return {revision,...report}
+    return {revision,...report,updates:[]}
   } finally {await fs.rm(tmp,{recursive:true,force:true})}
 }
