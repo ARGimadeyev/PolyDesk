@@ -289,6 +289,10 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     if(reply.kind==='existing'||reply.kind==='committed'||reply.kind==='testSent'){
       panel.close()
       notice(reply.message)
+      if('restoredExamples' in reply&&reply.restoredExamples){
+        base={...base,examples:reply.restoredExamples}
+        resetExamples(base)
+      }
       if(action==='pullTests'&&!byId('testPage').hidden){clearTestPage();showExamples(false)}
       return
     }

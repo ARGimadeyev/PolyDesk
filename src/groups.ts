@@ -297,7 +297,7 @@ function drawRows(page:HTMLElement,sheet:Sheet){
     cmd.title='Команда генерации. Для ручного теста оставьте пустой. Команды не запускаются.'
     testSelect(tr.insertCell(),'Группа теста '+label,[['','—'],...groupOptions],row.group,v=>{row.group=v;touchTests()})
     scoreField(tr.insertCell(),'Баллы теста '+label,row)
-    testCheck(tr.insertCell(),'Пример '+label,row.sample,v=>{row.sample=v;touchTests()}).title='Признак sample в XML. Текст примера в условии редактируется отдельно.'
+    testCheck(tr.insertCell(),'Пример '+label,row.sample,v=>{row.sample=v;touchTests()}).title='При сохранении добавит или уберёт пару в условии. Проверьте текст во вкладке «Примеры».'
     const actions=orderControls(tr.insertCell(),rows,i,'тест '+label)
     const more=testButton(actions,'…',()=>{
       const next=tr.nextElementSibling
@@ -310,6 +310,14 @@ function drawRows(page:HTMLElement,sheet:Sheet){
       line.className='sheetBar'
       add(line,'span','Описание')
       testField(line,'Описание теста '+label,row.description,v=>{row.description=v;touchTests()})
+      const log=add(cell,'label','Журнал взаимодействия для условия')
+      const area=add(log,'textarea','')
+      area.value=row.display?.log??''
+      area.oninput=()=>{row.display={...row.display,log:area.value};touchTests()}
+      testCheck(cell,'Проверять ввод и вывод '+label,row.display?.verify??false,v=>{
+        row.display={...row.display,verify:v};touchTests()
+      })
+      add(cell,'span',' Проверять ввод и вывод для условия')
       add(line,'span','На позицию')
       const pos=testField(line,'Новая позиция '+label,String(i+1),()=>{})
       pos.className='score'

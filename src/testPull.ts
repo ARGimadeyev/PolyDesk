@@ -1,3 +1,5 @@
+import {apiDisplay,describeSample,examplesFor,linkExamples,sampleArgs,type ApiDisplay} from './testSamples'
+import {examplesChanged,openProject,saveProject} from './project'
 import fs = require('node:fs/promises')
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -19,7 +21,7 @@ type Row=TestSheet['rows'][number]
 type Group=TestSheet['groups'][number]
 type Pair=Omit<Row,'id'> & {input:string;answer?:string}
 type Api=Pick<Polygon,'summary'|'call'|'saveTestData'|'generationScript'>
-type ApiTest={index:number;manual:boolean;useInStatements:boolean;input?:string;inputBase64?:string;scriptLine?:string;
+type ApiTest=ApiDisplay & {index:number;manual:boolean;useInStatements:boolean;input?:string;inputBase64?:string;scriptLine?:string;
   points?:number;description?:string;group?:string}
 type ApiGroup={name:string;pointsPolicy:string;feedbackPolicy:string;dependencies:string[]}
 type Conflict={id:string;label:string;local:string;other:string}
@@ -89,7 +91,7 @@ async function fetchSet(api:Api,remote:Remote,root:string,width:number,base:Test
   await fs.mkdir(dir)
   let total=0
   for(const [i,t] of first.tests.entries()){
-    if(t.index!==i+1||typeof t.manual!=='boolean'||typeof t.useInStatements!=='boolean'||
+    if(!Number.isSafeInteger(t.index)||t.index<1||i>0&&first.tests[i-1].index>=t.index||typeof t.manual!=='boolean'||typeof t.useInStatements!=='boolean'||
       (!t.manual&&!t.scriptLine)||typeof (t.group??'')!=='string'||typeof (t.description??'')!=='string') throw invalid()
     const id=String(i+1).padStart(width,'0')
     const input=join(dir,id)
@@ -98,11 +100,11 @@ async function fetchSet(api:Api,remote:Remote,root:string,width:number,base:Test
       const bytes=Buffer.from(t.inputBase64,'base64')
       if(bytes.toString('base64')!==t.inputBase64) throw invalid()
       await fs.writeFile(input,bytes,{flag:'wx',mode:0o600})
-    } else await api.saveTestData(i+1,false,input)
-    await api.saveTestData(i+1,true,input+'.a')
+    } else await api.saveTestData(t.index,false,input)
+    await api.saveTestData(t.index,true,input+'.a')
     total+=(await fs.stat(input)).size+(await fs.stat(input+'.a')).size
     if(total>4*1024**3) throw Error('Размер набора Polygon превышает 4 ГиБ.')
-    rows.push({id,group:t.group??'',points:String(t.points??''),sample:t.useInStatements,
+    rows.push({...apiDisplay(t),id,group:t.group??'',points:String(t.points??''),sample:t.useInStatements,
       description:t.description??'',method:t.manual?'manual':'generated',cmd:t.manual?'':t.scriptLine!})
   }
   const points=new Map(base.groups.map(g=>[g.name,g.points]))
@@ -146,7 +148,7 @@ async function fetchSet(api:Api,remote:Remote,root:string,width:number,base:Test
   // Include statement overrides and unknown fields in post-write verification.
   // The text view of an input is lossy. Its exact bytes are checked via files.
   const extras={
-    tests:first.tests.map(({input,inputBase64,description,group,points,scriptLine,...rest})=>rest),
+    tests:first.tests.map(({input,inputBase64,description,group,points,scriptLine,useInStatements,inputForStatement,outputForStatement,interactionLogForStatement,verifyInputOutputForStatements,...rest})=>rest),
     groups:first.groups.map(({feedbackPolicy,pointsPolicy,dependencies,...rest})=>rest)
   }
   return {rows,groups,files,order,extras,modified,script:first.script,disabled:first.disabled,metadata:hash(JSON.stringify([first,rawHash])),recheck}
@@ -209,7 +211,7 @@ function align(base:Pair[],items:Pair[]){
     }
     return repeated
   }
-  match(p=>JSON.stringify([p.input,p.answer,p.method,p.cmd,p.group,score(p.points),p.description,p.sample]),true)
+  match(p=>JSON.stringify([p.input,p.answer,p.method,p.cmd,p.group,score(p.points),p.description,p.sample,p.display]),true)
   match(p=>JSON.stringify([p.input,p.answer]))
   const repeated=match(p=>p.input)
   // Whole duplicate sets can disappear, but an unmatched replacement cannot
@@ -227,7 +229,7 @@ function align(base:Pair[],items:Pair[]){
 function describe(item:Pair|Group|undefined){
   if(!item) return 'удалено'
   if('input' in item) return ['вход '+item.input.slice(0,12),item.answer?'ответ '+item.answer.slice(0,12):'без ответа',
-    item.group&&'группа '+item.group,item.points&&'баллы '+item.points,item.sample?'пример':'закрытый',
+    item.group&&'группа '+item.group,item.points&&'баллы '+item.points,describeSample(item),
     item.cmd||item.method,item.description].filter(Boolean).join(' · ')
   return [item.name,item.pointsPolicy,item.feedbackPolicy,item.points,item.dependencies.join(', ')].filter(Boolean).join(' · ')
 }
@@ -278,8 +280,8 @@ function combine(base:TestSnapshot,state:Awaited<ReturnType<typeof readTestState
   }
   function merge<T extends Pair|Group>(id:string,label:string,b:T|undefined,l:T|undefined,r:T|undefined){
     const changedHere=!equal(b,l),changedThere=!equal(b,r)
-    if(changedHere) report.mine.push(label+' · '+describe(l))
-    if(changedThere) report.theirs.push(label+' · '+describe(r))
+    if(changedHere) report.mine.push(label+' · '+(b&&!l?describe(b)+' → ':'')+describe(l))
+    if(changedThere) report.theirs.push(label+' · '+(b&&!r?describe(b)+' → ':'')+describe(r))
     if(!changedThere||equal(l,r)) return l
     if(!changedHere) return r
     return choose(id,label,describe(l),describe(r))?r:l
@@ -343,7 +345,7 @@ function combine(base:TestSnapshot,state:Awaited<ReturnType<typeof readTestState
     pending.push(...group.dependencies)
   }
   const groups=orderGroups(base.groups,state.sheet.groups,remote.groups,picked,report,choose)
-  return {report,rows,groups,sources,identities:result,stable:!mapping&&!orderHere&&!orderThere}
+  return {report,rows,groups,sources,mine,identities:result,stable:!mapping&&!orderHere&&!orderThere}
 }
 
 // Project supported changes onto the imported XML, never onto unsubmitted IDE
@@ -361,6 +363,7 @@ function serverXml(base:TestSnapshot,original:string|undefined,order:number[],ro
 
 type ApplySet={
   revision:string;choices?:Choices;history:TestHistory;bind:(snapshot:TestSnapshot)=>Promise<void>
+  confirmRemoval?:(ids:string[])=>boolean
   update?:string[];readBase:()=>Promise<TestSnapshot|undefined>;beforePush:()=>void
 }
 
@@ -384,10 +387,83 @@ function interrupted(message:string,failures:unknown[]){
   return withFailures(Error(message+details.join('')),...failures)
 }
 
+type Server=Awaited<ReturnType<typeof fetchSet>>
+type Removal=Update & {index:number}
+function removals(server:Server,mine:number[],files:Map<string,string>,rows:Row[],notes:string[]){
+  const result:Removal[]=[]
+  if(mine.length>=server.rows.length) return result
+  const retained=new Set(mine)
+  const inputs=new Set(server.rows.map(row=>server.files.get(row.id)))
+  if(server.script||inputs.size!==server.rows.length||mine.some((k,i)=>!server.rows[k]||i>0&&mine[i-1]>=k||
+    files.get(rows[i].id)!==server.files.get(server.rows[k].id))){
+    notes.push('Удаление остановлено. Нужны однозначные ручные входы в прежнем порядке без одновременной замены.')
+    return result
+  }
+  const groups=new Set(mine.map(k=>server.rows[k].group))
+  const previous=pairs(server.rows,server.files)
+  for(const [index,row] of server.rows.entries()){
+    if(retained.has(index)) continue
+    const label='Удалить тест № '+server.extras.tests[index].index+' (база '+row.id+')'
+    if(row.group&&!groups.has(row.group)){
+      const dependent=server.groups.filter(g=>g.dependencies.includes(row.group)).map(g=>g.name)
+      notes.push(label+' нельзя. Исчезнет группа '+row.group+'. Зависимые группы: '+(dependent.join(', ')||'—')+'. Сначала сохраните в группе другой тест.')
+      continue
+    }
+    result.push({key:'delete:'+previous[index].input,index,label,detail:describe(previous[index])+
+      (row.sample?'\nИз условия исчезнет пример этого теста.':'')+
+      (index+1<server.rows.length?'\nВ папке следующие пары сдвинутся. В Polygon возможны пропуски номеров.':'')})
+  }
+  return result
+}
+
+async function deleteTests(api:Api,p:Project,remote:Remote,base:TestSnapshot,apply:ApplySet,
+  state:Awaited<ReturnType<typeof readTestState>>,server:Server,selected:Removal[],width:number,tmp:string){
+  const indices=selected.map(c=>c.index)
+  const wanted=new Set(indices)
+  await checkOwner(api,remote)
+  await server.recheck()
+  if(!equal(await apply.readBase(),base)||(await readTestState(p)).sheet.revision!==state.sheet.revision||
+    (await openProject(p.root)).original.get('problem.json')!==p.original.get('problem.json')) throw stale()
+  apply.beforePush()
+  const failures:unknown[]=[]
+  try {await api.call('problem.deleteTest',{...params(remote),testIndices:indices.map(i=>server.extras.tests[i].index).join(',')})}
+  catch(e){failures.push(e)}
+  const stop=()=>interrupted('Удаление не подтверждено. Проверьте набор и группы в Polygon. Старые номера повторно не отправлялись.',failures)
+  let saved:Server
+  try {saved=await fetchSet(api,remote,await fs.mkdtemp(join(tmp,'delete-')),width,base,undefined,true)}
+  catch(e){failures.push(e);throw stop()}
+  const retained=new Set(saved.order)
+  const removed=server.rows.flatMap((_,i)=>retained.has(i)?[]:[i])
+  if(removed.some(i=>!wanted.has(i))||saved.disabled!==server.disabled||saved.script!==server.script||
+    !equal(saved.groups,server.groups)||!equal(saved.extras.groups,server.extras.groups)) throw stop()
+  const compact=saved.extras.tests.every((t,i)=>t.index===i+1)
+  for(const [i,k] of saved.order.entries()){
+    const old=server.rows[k],row=saved.rows[i]
+    if(!old||i>0&&saved.order[i-1]>=k||!equal({...old,id:row.id},row)||
+      !equal(compact?{...server.extras.tests[k],index:i+1}:server.extras.tests[k],saved.extras.tests[i])||
+      ['','.a'].some(s=>server.files.get(old.id+s)!==saved.files.get(row.id+s))) throw stop()
+  }
+  if(removed.length){
+    if(!equal(await apply.readBase(),base)) throw stop()
+    try {
+      await apply.bind({revision:remote.revision,rows:saved.rows,groups:saved.groups,files:[...saved.files],
+        ...serverXml(base,state.original,saved.order,saved.rows,saved.groups)})
+    } catch {throw Error('После удаления не удалось обновить общую версию. Сравните набор заново.')}
+  }
+  if(removed.length!==indices.length){
+    const ordered=selected.filter(c=>!retained.has(c.index)).concat(selected.filter(c=>retained.has(c.index)))
+    throw new InterruptedPush(removed.length,ordered,interrupted('Оставшиеся тесты проверены по содержимому. Подтвердите новый список.',failures))
+  }
+}
+
 async function pushSet(api:Api,p:Project,remote:Remote,base:TestSnapshot,apply:ApplySet,
   state:Awaited<ReturnType<typeof readTestState>>,files:Map<string,string>,server:Awaited<ReturnType<typeof fetchSet>>,
   changes:ReturnType<typeof updates>,width:number,tmp:string){
   const selected=selectedUpdates(changes,apply.update)
+  for(const c of selected) if(c.method==='problem.saveTest'&&c.sample){
+    const i=Number(c.args.testIndex)-1
+    sampleArgs(server.rows[i],state.sheet.rows[i])
+  }
   await validateBatch(p.root,selected,files,server)
   async function checkBase(){
     if(!equal(await apply.readBase(),base)) throw Error('Общая версия изменилась. Сравните набор заново.')
@@ -396,6 +472,7 @@ async function pushSet(api:Api,p:Project,remote:Remote,base:TestSnapshot,apply:A
   try {
     for(const change of selected){
       const {expected,args}=await prepareUpdate(p.root,change,state.sheet,files,server)
+      if(change.method==='problem.saveTest') args.testIndex=String(server.extras.tests[Number(args.testIndex)-1].index)
       const projectSnapshot=():TestSnapshot=>({revision:remote.revision,files:[...expected.files],
         ...serverXml(base,state.original,server.order,expected.rows,expected.groups),
         rows:expected.rows,groups:expected.groups})
@@ -404,6 +481,7 @@ async function pushSet(api:Api,p:Project,remote:Remote,base:TestSnapshot,apply:A
       await server.recheck()
       await checkBase()
       if((await readTestState(p)).sheet.revision!==state.sheet.revision) throw stale()
+      if((await openProject(p.root)).original.get('problem.json')!==p.original.get('problem.json')) throw stale()
       if(!attempted) apply.beforePush()
       attempted=true
       const failures:unknown[]=[]
@@ -515,19 +593,43 @@ async function compareCurrent(api:Api,p:Project,remote:Remote,base:TestSnapshot,
     const current=await readTestState(p)
     if(current.sheet.revision!==state.sheet.revision) throw stale()
     const revision=hash(JSON.stringify([p.root,base,remote.id,remote.revision,remote.modified,
-      state.sheet.revision,mapping,[...disk.files],server.metadata,[...server.files]]))
+      p.original.get('problem.json'),state.sheet.revision,mapping,[...disk.files],server.metadata,[...server.files]]))
     if(apply&&apply.revision!==revision) throw stale()
-    const {report,rows,groups,sources,identities,stable}=combine(base,state,disk,server,apply?.choices,mapping?.rows)
+    const linked=linkExamples(p,state.sheet.rows,disk.files,new Map(base.files))
+    const {report,rows,groups,sources,identities,stable,mine}=combine(base,state,disk,server,apply?.choices,mapping?.rows)
     const changes=stable&&!report.theirs.length&&base.revision===remote.revision
       ?updates(state.sheet,disk.files,server,report.notes):[]
     if(state.sheet.rows.some((row,i)=>row.method==='generated'&&row.cmd!==server.rows[i]?.cmd)&&!changes.some(c=>c.method==='problem.saveScript'))
       report.notes.push('Проверьте генерацию в Polygon. Автоматически меняются только параметры прежнего генератора для закрытых тестов с явным номером и готовой парой файлов.')
-    const options=changes.map(({key,label,detail})=>({key,label,detail}))
+    if(!linked){
+      report.notes.push('Число примеров не совпадает с отметками sample. Согласуйте их перед отправкой примеров.')
+      for(let i=changes.length-1;i>=0;i--) if(changes[i].key.startsWith('sample:')) changes.splice(i,1)
+    }
+    const deletes=state.original&&!mapping&&linked&&!report.theirs.length&&base.revision===remote.revision
+      ?removals(server,mine,disk.files,state.sheet.rows,report.notes):[]
+    const gaps=server.extras.tests.some((t,i)=>t.index!==i+1)
+    if(gaps){
+      report.notes.push('В Polygon есть пропуски. Номера на сайте в порядке файлов папки после Pull: '+server.extras.tests.map(t=>t.index).join(', '))
+      for(const change of changes) if(change.method==='problem.saveTest')
+        change.label+=' · Polygon № '+server.extras.tests[Number(change.args.testIndex)-1].index
+    }
+    const samples=state.sheet.rows.filter(r=>r.sample)
+    const samplePairs=new Map(samples.map((r,i)=>[r.id,p.data.examples[i]]))
+    for(const change of changes) if(change.method==='problem.saveTest'&&change.sample){
+      const row=state.sheet.rows[Number(change.args.testIndex)-1]
+      const pair=samplePairs.get(row.id)
+      if(pair) change.detail+='\nВ условии · ввод '+JSON.stringify(pair.input)+' · вывод '+JSON.stringify(pair.output)
+    }
+    const options=[...changes,...deletes].map(({key,label,detail})=>({key,label,detail}))
     if(!apply) return {revision,...report,updates:options}
     if(apply.update!==undefined){
-      await pushSet(api,p,remote,base,apply,state,disk.files,server,changes,width,tmp)
+      if(deletes.length) await deleteTests(api,p,remote,base,apply,state,server,selectedUpdates(deletes,apply.update),width,tmp)
+      else await pushSet(api,p,remote,base,apply,state,disk.files,server,changes,width,tmp)
       return {revision,...report,updates:[]}
     }
+    const retained=new Set(rows.map(r=>r.id))
+    const removed=state.ids.filter(id=>!retained.has(id))
+    if(removed.length&&apply.confirmRemoval&&!apply.confirmRemoval(removed)) throw Error('Удаление отменено. Папка не изменена.')
     const prior=base.xml&&hash(base.xml)===base.xmlHash&&(rows.some(row=>!row.id)||groups.some(g=>!g.id))
       ?parseTestSet(parseJudging(base.xml),base.rows.map(r=>r.id)):undefined
     const xml=sheetXml(state,{revision:state.sheet.revision,rows,groups},prior?{
@@ -548,10 +650,17 @@ async function compareCurrent(api:Api,p:Project,remote:Remote,base:TestSnapshot,
     paths.set(hash(xml),xmlFile)
     target.set('judging.xml',hash(xml))
     const baseline=serverXml(base,current.original,server.order,server.rows,server.groups)
-    await apply.history.replace(disk,target,(_name,key)=>paths.get(key)!)
+    const examples=await examplesFor(p,state.sheet.rows,rows,
+      (_,i,key)=>paths.get(key==='input'?sources[i].input:sources[i].answer??''),
+      (row,i,key)=>disk.files.get(row.id+(key==='input'?'':'.a'))!==(key==='input'?sources[i].input:sources[i].answer))
+    await apply.history.replace(disk,target,(_name,key)=>paths.get(key)!,examples&&examplesChanged(examples,p)?async()=>{
+      Object.assign(p,await saveProject(p,{...p.data,...examples}))
+    }:undefined)
     try {
       await apply.bind({revision:remote.revision,...baseline,files:[...server.files],rows:server.rows,groups:server.groups})
-    } catch {throw Error('Набор сохранён в папке, но общая версия не обновлена. Сравните заново.')}
+    } catch {
+      return {revision,...report,updates:[],warning:'Набор сохранён в папке, но общая версия не обновлена. Сравните заново.'}
+    }
     return {revision,...report,updates:[]}
   } finally {await fs.rm(tmp,{recursive:true,force:true})}
 }

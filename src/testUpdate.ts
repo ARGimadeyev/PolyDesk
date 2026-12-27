@@ -1,3 +1,4 @@
+import {sampleArgs,describeSample} from './testSamples'
 import fs = require('node:fs/promises')
 import {join} from 'node:path'
 import {isDeepStrictEqual as equal} from 'node:util'
@@ -11,7 +12,7 @@ export type Update={key:string;label:string;detail:string}
 type Change=Update & {args:Record<string,string>} & (
   {method:'problem.saveScript';indices:number[]} |
   {method:'problem.enableGroups'|'problem.enablePoints'} |
-  {method:'problem.saveTest';input?:string} |
+  {method:'problem.saveTest';input?:string;sample?:boolean} |
   {method:'problem.saveTestGroup';group:TestSheet['groups'][number]}
 )
 
@@ -45,7 +46,18 @@ export function updates(sheet:TestSheet,files:Map<string,string>,server:SetData,
   }
   for(const [i,row] of sheet.rows.entries()){
     const old=server.rows[i]
-    if(!old||old.id!==row.id||row.sample!==old.sample||row.method!==old.method||row.cmd!==old.cmd) continue
+    if(!old||old.id!==row.id) continue
+    if(row.sample!==old.sample||!equal(row.display,old.display)){
+      const mismatch=row.sample&&(!row.display?.input&&files.get(row.id)!==server.files.get(row.id)||
+        !row.display?.output&&files.get(row.id+'.a')!==server.files.get(row.id+'.a'))
+      if(mismatch) notes?.push('Показ теста '+row.id+' остановлен. Вход или ответ на сайте отличается от файла. Сначала согласуйте пару.')
+      else {
+        const detail=describeSample(old)+' → '+describeSample(row)
+        changes.push({key:'sample:'+i,label:'Пример · тест '+row.id,detail,method:'problem.saveTest',
+          args:{testIndex:String(i+1)},sample:true})
+      }
+    }
+    if(row.method!==old.method||row.cmd!==old.cmd) continue
     // Polygon drops the group and its policies when its last member leaves.
     if(row.group!==old.group&&members.get(old.group)===1&&!retained.has(old.group)){
       if(old.group&&names.has(row.group))
@@ -56,7 +68,7 @@ export function updates(sheet:TestSheet,files:Map<string,string>,server:SetData,
     const lines:string[]=[]
     const input=files.get(row.id)!==server.files.get(row.id)?row.id:undefined
     if(input){
-      if(old.sample||old.method!=='manual'||!files.has(input+'.a')) continue
+      if(row.sample||old.sample||old.method!=='manual'||!files.has(input+'.a')) continue
       lines.push('Вход '+input+' · '+server.files.get(input)!.slice(0,12)+' → '+files.get(input)!.slice(0,12))
     }
     if(row.group!==old.group){
@@ -65,7 +77,7 @@ export function updates(sheet:TestSheet,files:Map<string,string>,server:SetData,
       lines.push('Группа '+old.group+' → '+row.group)
     }
     if(row.description!==old.description){
-      if(old.sample||old.method!=='manual') continue
+      if(row.sample||old.sample||old.method!=='manual') continue
       args.testDescription=row.description
       lines.push('Описание «'+old.description+'» → «'+row.description+'»')
     }
@@ -161,7 +173,10 @@ export async function prepareUpdate(root:string,change:Change,sheet:TestSheet,fi
   const args={...change.args}
   if(change.method==='problem.saveTest'){
     const index=Number(args.testIndex)-1
-    expected.rows[index]=sheet.rows[index]
+    const {sample,display,...rest}=server.rows[index]
+    const {sample:visible,display:next,...local}=sheet.rows[index]
+    expected.rows[index]=change.sample?{...rest,sample:visible,...(next&&{display:next})}:{...local,sample,...(display&&{display})}
+    if(change.sample) Object.assign(args,sampleArgs(server.rows[index],sheet.rows[index]))
     const id=change.input
     if(id){
       args.testInput=await readInput(root,id,files)

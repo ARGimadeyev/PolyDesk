@@ -107,3 +107,10 @@ test('Пакеты из files/statements.ftl доступны после сох�
   await assert.rejects(renderPdf({...data,book:{...data.book,packages:['shellesc']}}),/shellesc/)
   await assert.rejects(renderPdf({...data,book:{...data.book,packages:['../bad']}}),/пакет/i)
 })
+
+test('PD-11 · в PDF виден текст примера без служебной разметки',async()=>{
+  const pdf=await renderPdf({...p,examples:[{input:'\\multitest\r\n2\r\n\\testcase\r\n12345\r\n\\testcase\r\n67890',output:'123'}]})
+  const text=require('node:child_process').execFileSync('pdftotext',['-','-'],{input:pdf,encoding:'utf8'})
+  assert.match(text,/12345[\s\S]*67890/)
+  assert.doesNotMatch(text,/multitest|testcase/)
+})

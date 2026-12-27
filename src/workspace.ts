@@ -10,7 +10,7 @@ import {readImage,readResources,saveResources,type Resources} from './resources'
 import {problemTex,previewKey,renderPdf} from './pdf'
 import {entries,installTests,inspectTests,testView,type TestPlan} from './testFiles'
 import {readTestSheet,saveTestSheet,type TestSheet} from './testEditor'
-import {auditTests,packageSnapshot} from './testAudit'
+import {auditTests,importSamples,packageSnapshot} from './testAudit'
 import {reviewTest,pushTest} from './testPush'
 import {Library} from './library'
 import {Vault} from './vault'
@@ -233,6 +233,7 @@ export class Workspace {
     const base=await this.store.testBase(p.root)
     if(!base) throw Error('Общей версии тестов нет. Для сравнения нужен импорт полного пакета по ID.')
     ensureDisk(plan.disk,await openProject(p.root))
+    if(examplesChanged(request.draft,p)) throw Error('Сначала сохраните примеры.')
     if(action==='mapTests'){
       plan.setRevision=undefined
       const {revision,...rows}=await previewMapping(api,p,remote,base)
@@ -249,13 +250,16 @@ export class Workspace {
     if(apply&&!previous) throw Error('Сначала сравните набор тестов.')
     const selected=action==='updateTests'?selectedUpdates(plan.updates??[],request.update):undefined
     if(selected){
+      const deleting=selected.filter(c=>c.key.startsWith('delete:'))
+      if(deleting.length&&deleting.length!==selected.length) throw Error('Подтвердите удаление отдельно.')
       const summary=selected.length<=4?selected.map(c=>c.label+'\n'+c.detail).join('\n\n'):''
       const detail=summary&&summary.length<=600&&summary.split('\n').length<=12
         ?summary:'Выбрано правок: '+selected.length+'. Полный список показан в окне проверки.'
-      const choice=dialog.showMessageBoxSync(this.win,{type:'question',message:'Изменить черновик Polygon?',
-        detail:remote.owner+'/'+remote.name+' · #'+remote.id+' · r'+remote.revision+'\n'+detail+
-          '\nОтвет .a и условие не отправляются. Ревизия не создаётся.',
-        buttons:['Отмена','Отправить ('+selected.length+')'],cancelId:0,defaultId:0})
+      const choice=dialog.showMessageBoxSync(this.win,{type:'question',message:deleting.length?'Удалить тесты из Polygon?':'Изменить черновик Polygon?',
+        detail:remote.owner+'/'+remote.name+' · #'+remote.id+' · r'+remote.revision+'\n'+(deleting.length?
+          deleting.map(c=>c.label).join(', ')+'\nСвязанные примеры исчезнут, на сайте возможны пропуски номеров. Ревизия не создаётся.':
+          detail+'\nФайлы .a не отправляются. Ревизия не создаётся.'),
+        buttons:['Отмена',(deleting.length?'Удалить (':'Отправить (')+selected.length+')'],cancelId:0,defaultId:0})
       if(choice!==1) return
     }
     const invalidate=()=>{
@@ -266,13 +270,16 @@ export class Workspace {
     if(!selected) invalidate()
     const {revision,...report}=await compareSet(api,p,remote,base,apply?{
       revision:previous!,choices:selected?undefined:request.choices??{},update:selected?.map(c=>c.key),history:this.testHistory(p),
+      confirmRemoval:ids=>dialog.showMessageBoxSync(this.win,{type:'warning',message:'Удалить тесты из папки при Pull?',
+        detail:ids.join(', ')+'\nСвязанные примеры будут убраны. Прежние файлы сохранятся в истории набора.',
+        buttons:['Отмена','Удалить из папки'],defaultId:0,cancelId:0})===1,
       readBase:()=>this.store.testBase(p.root),beforePush:invalidate,
       bind:snapshot=>this.store.bindTests(p.root,identity,snapshot)
     }:undefined,plan.mapping)
     if(apply&&!report.notice){
       this.preview=undefined
       if(selected) return {kind:'testSent' as const,message:'В черновике Polygon #'+remote.id+' проверено правок: '+selected.length+'.'}
-      return {kind:'testSent' as const,message:'Набор tests сохранён в папке. Проверьте примеры условия отдельно. В Polygon ничего не отправлено.'}
+      return {kind:'testSent' as const,restoredExamples:p.data.examples,message:'warning' in report?report.warning:'Набор tests и связанные примеры сохранены в папке. В Polygon ничего не отправлено.'}
     }
     if(report.notice){
       plan.remote=report.remote
@@ -491,6 +498,10 @@ export class Workspace {
       const {tests,data,revision,resources}=await readArchive(file)
       if(revision!==remote.revision) throw Error('Ревизия архива не совпадает с задачей.')
       checkImportTests(tests,count)
+      if(remote.access==='OWNER'){
+        const list=await api.call('problem.tests',{problemId:String(remote.id),testset:'tests',noInputs:'true'})
+        importSamples(tests,data.examples,list as Parameters<typeof importSamples>[2])
+      }
       tests.digests=new Map()
       const editable=[...tests.files.keys()].filter(name=>!name.endsWith('.a')).length
       let message='Импортировано тестов: '+editable+'. Дополнительных файлов: '+(tests.materials?.entries.size??0)+'.'
@@ -695,14 +706,17 @@ export class Workspace {
       if(action==='saveTests'){
         if(!request.sheet) throw Error('Сначала откройте набор тестов.')
         await this.testHistory(p).checkpoint()
-        await saveTestSheet(p,request.sheet)
+        ensureDisk(p,await openProject(p.root))
+        if(examplesChanged(request.draft,p)) throw Error('Сначала сохраните примеры.')
+        await saveTestSheet(p,request.sheet,true)
+        this.project=await openProject(p.root)
         this.preview=undefined
       }
       const view=await inspectTests(p.root)
       let sheet:TestSheet|undefined
       try {sheet=await readTestSheet(p)}
       catch(e){view.warnings.push('Редактирование недоступно. '+(e as Error).message)}
-      return {kind:'tests' as const,...view,sheet,restoredExamples:action==='restoreTests'&&request.restoreExamples===true?this.project?.data.examples:undefined}
+      return {kind:'tests' as const,...view,sheet,restoredExamples:action==='saveTests'||action==='restoreTests'&&request.restoreExamples===true?this.project?.data.examples:undefined}
     }
     if(action==='export'){
       if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')

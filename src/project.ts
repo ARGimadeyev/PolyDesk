@@ -1,3 +1,4 @@
+import {CreatedFiles} from './createdFiles'
 import {lossless} from './lossless'
 import fs = require('node:fs/promises')
 import {join,dirname} from 'node:path'
@@ -208,23 +209,32 @@ async function replaceFiles(p: Project, changes: Map<string,string>) {
   }
 }
 
-export async function saveJudging(p:Project,original:string|undefined,text:string) {
+export async function saveJudging(p:Project,original:string|undefined,text:string,linked?:LocalExamples) {
   if(p.readonly) throw Error('Задача доступна только для чтения.')
   checkSize([text])
   const name='tests/judging.xml'
-  if(original!==undefined)
-    return replaceFiles({...p,original:new Map([[name,original]])},new Map([[name,text]]))
+  const changes=new Map<string,string>()
+  if(linked&&examplesChanged(linked,p)){
+    const raw=metadata({...p.data,...linked},p)
+    checkSize([raw])
+    changes.set(meta,raw)
+  }
+  if(original!==undefined){
+    changes.set(name,text)
+    return replaceFiles({...p,original:new Map([...p.original,[name,original]])},changes)
+  }
   await checkFolder(p.root)
   const dir=join(p.root,'tests')
   await fs.mkdir(dir).catch(e=>{if(e.code!=='EEXIST') throw e})
   await checkFolder(dir)
   await fs.writeFile(join(dir,'README.md'),testGuide,{flag:'wx'}).catch(e=>{if(e.code!=='EEXIST') throw e})
   const path=join(p.root,name)
-  const handle=await fs.open(path,'wx')
+  const created=new CreatedFiles()
   try {
-    try {await handle.writeFile(text);await handle.sync()} finally {await handle.close()}
+    await created.write(path,text)
+    if(changes.size) await replaceFiles(p,changes)
   } catch(e) {
-    await fs.unlink(path).catch(()=>{})
+    await created.rollback()
     throw e
   }
 }

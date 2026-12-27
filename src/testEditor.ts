@@ -1,3 +1,5 @@
+import {lossless} from './lossless'
+import {display,examplesFor,keepHiddenExamples,localPath,type Display} from './testSamples'
 import fs = require('node:fs/promises')
 import type {BigIntStats} from 'node:fs'
 import {join} from 'node:path'
@@ -9,7 +11,7 @@ import {hash} from './versions'
 
 export type TestSheet={
   revision:string
-  rows:Array<{id:string;group:string;points:string;sample:boolean;description:string;method:string;cmd:string}>
+  rows:Array<{id:string;group:string;points:string;sample:boolean;display?:Display;description:string;method:string;cmd:string}>
   groups:Array<{id:string;name:string;points:string;pointsPolicy:string;feedbackPolicy:string;dependencies:string[]}>
 }
 
@@ -29,7 +31,7 @@ export function testMetadata(ids:string[],{tests,nodes,groups}:Pick<Awaited<Retu
     rows:ids.map((id,i)=>{
       const el=tests[i]
       const attr=(name:string)=>el?.getAttribute(name)??''
-      return {id,group:attr('group'),points:attr('points'),sample:['true','1'].includes(attr('sample')),
+      return {...display(JSON.parse(attr('polydesk-display')||'{}')),id,group:attr('group'),points:attr('points'),sample:['true','1'].includes(attr('sample')),
         description:attr('description'),method:attr('method')||'manual',cmd:attr('cmd')}
     }),
     groups:nodes.map(el=>{
@@ -136,6 +138,12 @@ export function sheetXml(state:XmlState,sheet:TestSheet,missing?:{
     const el=previous??doc.createElement('test')
     attr(el,'method',row.method,previous?'manual':'')
     attr(el,'cmd',row.cmd)
+    const raw=el.getAttribute('polydesk-display')
+    if(raw||row.display){
+      const {input,output,log,verify,...extra}=lossless(raw||'{}')
+      const next={...extra,...display(row.display??{}).display}
+      attr(el,'polydesk-display',Object.keys(next).length?JSON.stringify(next):'')
+    }
     attr(el,'group',row.group)
     attr(el,'description',row.description)
     attr(el,'points',row.points)
@@ -187,9 +195,10 @@ async function publish(source:string,target:string,expected:string){
   }
 }
 
-async function commit(p:Project,state:Snapshot,sheet:TestSheet,xml:string){
+async function commit(p:Project,state:Snapshot,sheet:TestSheet,xml:string,sync:boolean){
   const {dir,ids,files,original}=state
   const width=state.width??ids[0]?.length??2
+  const linked=sync?await examplesFor(p,state.sheet.rows,sheet.rows,localPath(p)):undefined
   const moves=new Map<string,string>()
   const added:string[]=[]
   for(const [i,row] of sheet.rows.entries()){
@@ -201,7 +210,7 @@ async function commit(p:Project,state:Snapshot,sheet:TestSheet,xml:string){
     }
   }
   const changed=[...files.keys()].filter(name=>moves.get(name)!==name)
-  if(!changed.length&&!added.length) return saveJudging(p,original,xml)
+  if(!changed.length&&!added.length) return saveJudging(p,original,xml,linked)
   const excluded=changed.some(name=>!moves.has(name))
   await fs.mkdir(dir).catch(e=>{if(e.code!=='EEXIST') throw e})
   await entries(p.root)
@@ -231,7 +240,7 @@ async function commit(p:Project,state:Snapshot,sheet:TestSheet,xml:string){
     const actual=(await entries(p.root)).filter(n=>testFile.test(n))
     if(actual.length!==expected.size) throw conflict()
     for(const name of actual) if((await stamp(join(dir,name))).file!==expected.get(name)) throw conflict()
-    await saveJudging(p,original,xml)
+    await saveJudging(p,original,xml,linked)
   } catch(error) {
     // Roll back only our own files. If the IDE has taken a name, keep its
     // version and the displaced original for manual recovery.
@@ -259,13 +268,14 @@ async function commit(p:Project,state:Snapshot,sheet:TestSheet,xml:string){
 }
 
 const saving=new Set<string>()
-export async function saveTestSheet(p:Project,sheet:TestSheet):Promise<void>{
+export async function saveTestSheet(p:Project,sheet:TestSheet,sync=false):Promise<void>{
   if(p.readonly) throw Error('Задача доступна только для чтения.')
   if(saving.has(p.root)) throw Error('Дождитесь сохранения набора тестов.')
   saving.add(p.root)
   try {
     const state=await readTestState(p)
     if(state.sheet.revision!==sheet.revision) throw conflict()
-    await commit(p,state,sheet,sheetXml(state,sheet))
+    if(sync) await keepHiddenExamples(p,state.sheet.rows,sheet.rows,state.files)
+    await commit(p,state,sheet,sheetXml(state,sheet),sync)
   } finally {saving.delete(p.root)}
 }

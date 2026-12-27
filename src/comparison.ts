@@ -251,7 +251,7 @@ function showSetComparison(plan:Extract<Reply,{kind:'setComparison'}>){
       byId('reviewUpdates').focus()
     }
   } else if(!canPull&&mine.length){
-    add(details,'p','Нет доступных правок для Push. Проверьте порядок, группы и наличие .a. Отправить можно закрытый ручной тест или настройки существующей группы.')
+    add(details,'p','Нет доступных правок для Push. Проверьте порядок, группы и наличие .a. Для удаления проверьте оставшиеся пары и состав групп.')
   }
   for(const item of conflicts){
     const article=add(details,'article','')
@@ -264,7 +264,7 @@ function showSetComparison(plan:Extract<Reply,{kind:'setComparison'}>){
     select.add(new Option('Оставить в папке','local'))
     select.add(new Option('Взять из Polygon','other'))
   }
-  if(canPull) add(details,'p','Pull применит изменения сайта, включая удаления, и сохранит исходное состояние в истории набора. Примеры условия и файлы программ не изменятся. Записи в Polygon нет.').className='blocked'
+  if(canPull) add(details,'p','Pull применит изменения сайта, включая удаления, и сохранит исходное состояние в истории набора. Связанные примеры обновятся вместе с тестами. Файлы программ не изменятся. Записи в Polygon нет.').className='blocked'
 }
 
 function showTestReview(plan:Extract<Reply,{kind:'testReview'}>){

@@ -610,8 +610,8 @@ async function syncedTests(t,duplicate=false,closed=false){
     identical?'method="manual" group="A" sample="true" extra="keep"':'method="manual" group="B" extra="keep"')
   const answers=['3\n',identical?'3\n':'5\n']
   await makeArchive(file,'<problem revision="7">'+xml+'</problem>',{'tests/01.a':answers[0],'tests/02':duplicate?'1 2\n':'2 3\n','tests/02.a':answers[1]})
-  Object.assign(remote,{owner:'me',access:'OWNER',name:'sum'})
   const {data:draft}=await download()
+  Object.assign(remote,{owner:'me',access:'OWNER',name:'sum'})
   const rows=['1 2\n',duplicate?'1 2\n':'2 3\n'].map((input,i)=>({index:i+1,manual:true,inputBase64:Buffer.from(input).toString('base64'),
     group:i&&!identical?'B':'A',useInStatements:!closed&&(i===0||identical)}))
   const groups=['A','B'].map((name,i)=>({name,pointsPolicy:'EACH_TEST',feedbackPolicy:'COMPLETE',dependencies:i?['A']:[]}))
@@ -927,14 +927,17 @@ test('недоступный ответ при повторной загрузк
 })
 
 test('повторный Pull после сбоя записи базы сохраняет правку IDE и предыдущий снимок',async t=>{
-  const {act,answers,workspace,root,read,write}=await syncedTests(t)
+  const {act,answers,workspace,root,read,write,draft}=await syncedTests(t)
   const base=await workspace.store.testBase(root)
   await write('02.a','IDE')
   answers[0]='new'
   await act('polygon')
   await act('compareTests')
   t.mock.method(workspace.store,'bindTests',async()=>{throw Error('ENOSPC')},{times:1})
-  await assert.rejects(act('pullTests',{}),/сохранён.*общая версия не обновлена/)
+  const partial=await act('pullTests',{})
+  assert.match(partial.message,/сохранён.*общая версия не обновлена/)
+  assert.equal(partial.restoredExamples[0].output,'new')
+  draft.examples=partial.restoredExamples
   assert.deepEqual(await workspace.store.testBase(root),base)
   assert.equal(await read('01.a'),'new')
   const history=await act('testHistory')
@@ -1785,7 +1788,7 @@ for(const kind of ['другая пара','та же пара','удалени�
     assert.deepEqual(await restarted.store.testBase(root),base)
     await run('compareTests')
   }
-  await run('pullTests',{'row:1':'local'})
+  draft.examples=(await run('pullTests',{'row:1':'local'})).restoredExamples
   assert.equal(await read('02'),'моя правка')
   if(kind==='другая пара') assert.equal(await read('01.a'),'server')
   assert.match(await read('judging.xml'),/extra="keep"/)
@@ -1906,4 +1909,204 @@ test('PD-35 Pull после сбоя включения не создаёт ко
   await act('polygon')
   const after=await act('compareTests')
   assert.deepEqual([after.mine,after.theirs,after.updates],[[],[],[]])
+})
+
+test('PD-11 · Pull получает разметку и журнал, Push меняет только вывод примера',async t=>{
+  const {act,rows,api,workspace,root,remote,read}=await syncedTests(t)
+  Object.assign(rows[0],{inputForStatement:'\\multitest\n\\testcase\n11\n',outputForStatement:'4\n',interactionLogForStatement:'log\n',verifyInputOutputForStatements:false})
+  await act('polygon')
+  assert.match((await act('compareTests')).theirs.join(' '),/log/)
+  await act('pullTests',{})
+  assert.equal(workspace.project.data.examples[0].output,'4\n')
+  assert.equal(await read('01.a'),'3\n')
+  const draft={...workspace.project.data,examples:[{input:rows[0].inputForStatement,output:'new'}]}
+  const run=action=>workspace.handle(action,{draft,auth:{id:'5'},update:['sample:0']})
+  await run('save')
+  await run('polygon')
+  assert.match((await run('compareTests')).updates[0].detail,/new/)
+  const call=api.call
+  api.call=async(method,args)=>{
+    if(method!=='problem.saveTest')return call(method,args)
+    assert.deepEqual(args,{problemId:'5',testset:'tests',testIndex:'1',testOutputForStatements:'new'})
+    rows[0].outputForStatement='new'
+    remote.modified=true
+  }
+  await run('updateTests')
+  await run('polygon')
+  assert.deepEqual((await run('compareTests')).updates,[])
+  assert.match(await read('judging.xml'),/log/)
+})
+
+for(const gaps of [true,false]) test('PD-11 · отмена и частичное удаление, пропуски в Polygon '+gaps,async t=>{
+  const {workspace,api,remote,rows,answers,draft,act,write,read,root}=await syncedTests(t)
+  for(const n of [3,4]){
+    rows.push({...rows[1],index:n,inputBase64:Buffer.from('test'+n).toString('base64')})
+    answers.push('ans'+n)
+  }
+  await act('polygon')
+  await act('compareTests')
+  await act('pullTests',{})
+  const {sheet}=await workspace.handle('tests',{draft})
+  sheet.rows.splice(1,2)
+  await workspace.handle('saveTests',{draft,sheet})
+  await act('polygon')
+  const plan=await act('compareTests')
+  assert.equal(plan.updates.length,2)
+  assert.match(plan.updates[0].detail,/группа B/)
+  if(gaps) api.saveTestData=async(index,answer,path)=>{
+    const i=rows.findIndex(r=>r.index===index)
+    assert.ok(i>=0)
+    await fs.writeFile(path,answers[i],{flag:'wx'})
+  }
+  let ok=false,count=0
+  t.mock.method(dialog,'showMessageBoxSync',(_,options)=>{
+    assert.match(options.message,/Удалить/)
+    assert.equal(options.defaultId,0)
+    return Number(ok)
+  })
+  const push=p=>workspace.handle('updateTests',{draft,auth:{id:'5'},update:p.updates.map(c=>c.key)})
+  const call=api.call
+  api.call=async(method,args)=>{
+    if(method!=='problem.deleteTest')return call(method,args)
+    assert.equal(args.testIndices,count?(gaps?'3':'2'):'2,3')
+    rows.splice(1,1)
+    answers.splice(1,1)
+    if(!gaps) rows.forEach((r,i)=>r.index=i+1)
+    remote.modified=true
+    if(!count++) throw Error('DELETE_FAILED')
+  }
+  await push(plan)
+  assert.equal(count,0)
+  ok=true
+  const rest=await push(plan)
+  assert.match(rest.notice,/1 из 2/)
+  assert.equal(rest.updates.length,1)
+  await push(rest)
+  assert.equal(count,2)
+  assert.equal(await read('02'),'test4')
+  assert.equal((await workspace.store.testBase(root)).rows.length,2)
+  await act('polygon')
+  assert.deepEqual((await act('compareTests')).updates,[])
+})
+
+test('PD-11 · видимость в XML и условии, закрытый тест, отмена потери группы',async t=>{
+  const {workspace,root,act,read,rows}=await syncedTests(t)
+  const run=(action,args)=>workspace.handle(action,{auth:{id:'5'},draft:workspace.project.data,...args})
+  const {sheet}=await run('tests')
+  sheet.rows[0].sample=false
+  sheet.rows[1].sample=true
+  sheet.rows[1].display={log:'dialog\r\n',verify:false}
+  await run('saveTests',{sheet})
+  const reopened=await require('../dist/project').openProject(root)
+  assert.deepEqual(reopened.data.examples,[{input:'2 3\n',output:'5\n',interactionLog:'dialog\r\n'}])
+  await run('polygon')
+  const plan=await run('compareTests')
+  assert.deepEqual(plan.updates.map(c=>c.key),['sample:0','sample:1'])
+  assert.match(plan.updates[1].detail,/dialog/)
+  const state=await run('tests')
+  state.sheet.rows.shift()
+  await run('saveTests',{sheet:state.sheet})
+  await run('polygon')
+  const blocked=await run('compareTests')
+  assert.match(blocked.notes.join(' '),/группа A.*B/)
+  assert.equal(blocked.updates.length,0)
+  assert.equal(rows[0].useInStatements,true)
+  assert.equal(await read('01.a'),'5\n')
+})
+
+test('PD-11 · неверная разметка блокирует весь выбор до записи',async t=>{
+  const {workspace,actions,draft}=await syncedTests(t)
+  const run=(action,args)=>workspace.handle(action,{auth:{id:'5'},draft:workspace.project.data,...args})
+  for(const input of ['\\Testcase','\\multitest\nheader','\\multitest\n\\testcase\n','\\multitest\n\\testcase\n1\n\\testcase\n2']){
+    await run('save',{draft:{...draft,examples:[{input,output:'\\multitest\n\\testcase\n3'}]}})
+    await run('polygon')
+    await run('compareTests')
+    await assert.rejects(run('updateTests',{update:['sample:0']}),/блок/)
+  }
+  assert.ok(!actions.includes('problem.saveTest'))
+})
+
+test('PD-11 · при импорте с сайта исходная разметка совпадает с XML, журнал обновляется в обеих копиях',async t=>{
+  const {workspace,api,remote,download,root,file}=await setup(t)
+  const xml=(await fs.readFile('docs/examples/judging.xml','utf8'))
+  await makeArchive(file,'<problem revision="7">'+xml+'</problem>',{'tests/01.a':'3\n','tests/02':'2 3\n','tests/02.a':'5\n'})
+  Object.assign(remote,{owner:'me',access:'OWNER',name:'sum'})
+  api.call=async method=>{
+    assert.equal(method,'problem.tests')
+    return [{index:1,useInStatements:true,inputForStatement:'\\multitest\n\\testcase\n1 2\n',interactionLogForStatement:'before'},
+      {index:2,useInStatements:false,inputForStatement:'hidden'}]
+  }
+  const {data:draft}=await download()
+  const {warnings}=await workspace.handle('checkTests',{draft})
+  assert.deepEqual(warnings,[])
+  assert.equal(draft.examples[0].interactionLog,'before')
+  assert.doesNotMatch(JSON.stringify(draft.examples),/hidden/)
+  const {sheet}=await workspace.handle('tests',{draft})
+  sheet.rows[0].display.log='after'
+  await workspace.handle('saveTests',{draft,sheet})
+  const saved=JSON.parse(await fs.readFile(join(root,'problem.json'),'utf8'))
+  assert.equal(saved.examples[0].interactionLog,'after')
+  assert.match(await fs.readFile(join(root,'tests','judging.xml'),'utf8'),/after/)
+})
+
+test('PD-11 · при открытии теста нельзя показать другой вход из Polygon',async t=>{
+  const {workspace,write}=await syncedTests(t)
+  const run=(action,args)=>workspace.handle(action,{auth:{id:'5'},draft:workspace.project.data,...args})
+  await write('02','safe')
+  const {sheet}=await run('tests')
+  sheet.rows[1].sample=true
+  await run('saveTests',{sheet})
+  await run('polygon')
+  const diff=await run('compareTests')
+  assert.deepEqual(diff.updates,[])
+  assert.match(diff.notes.join(' '),/показ.*02/i)
+})
+
+test('PD-11 · изменение открытого теста без переопределений обновляет видимую пару',async t=>{
+  const {act,rows,answers,workspace}=await syncedTests(t)
+  rows[0].inputBase64=Buffer.from('10 20\n').toString('base64')
+  answers[0]='30\n'
+  await act('polygon')
+  await act('compareTests')
+  await act('pullTests',{})
+  assert.deepEqual(workspace.project.data.examples,[{input:'10 20\n',output:'30\n'}])
+  const run=action=>workspace.handle(action,{draft:workspace.project.data,auth:{id:'5'}})
+  await run('polygon')
+  assert.deepEqual((await run('compareTests')).updates,[])
+})
+
+test('PD-11 · отмена удаления при Pull оставляет пример и вход',async t=>{
+  const {act,rows,answers,workspace,read}=await syncedTests(t)
+  rows.shift()
+  answers.shift()
+  rows[0].index=1
+  await act('polygon')
+  await act('compareTests')
+  t.mock.method(dialog,'showMessageBoxSync',(_,options)=>{
+    assert.match(options.message,/Удалить тесты из папки/)
+    return 0
+  })
+  await assert.rejects(act('pullTests',{}),/отменено/)
+  assert.equal(await read('01'),'1 2\n')
+  assert.equal(workspace.project.data.examples[0].input,'1 2\n')
+})
+
+test('PD-11 · при скрытии не возвращается устаревший вывод из XML, расширения не меняются',async t=>{
+  const {workspace,act,read,write,rows}=await syncedTests(t)
+  rows[0].outputForStatement='old'
+  await act('polygon')
+  await act('compareTests')
+  await act('pullTests',{})
+  await write('judging.xml',(await read('judging.xml')).replace('polydesk-display="{','polydesk-display="{&quot;future&quot;:9007199254740993,'))
+  const run=(action,args)=>workspace.handle(action,{draft:workspace.project.data,...args})
+  await run('save',{draft:{...workspace.project.data,examples:[{input:'1 2\n',output:'new'}]}})
+  const {sheet}=await run('tests')
+  sheet.rows[0].sample=false
+  await run('saveTests',{sheet})
+  assert.deepEqual(workspace.project.data.examples,[])
+  assert.match(await read('judging.xml'),/9007199254740993/)
+  const again=await run('tests')
+  again.sheet.rows[0].sample=true
+  await run('saveTests',{sheet:again.sheet})
+  assert.equal(workspace.project.data.examples[0].output,'new')
 })

@@ -12,6 +12,9 @@ import {hash} from './versions'
 const template=join(__dirname,'../src/polygon-template')
 const runtime=join(__dirname,'../.work/tex',process.platform+'-'+process.arch)
 const run=promisify(execFile)
+function visibleExample(text:string){
+  return /^\\multitest\r?\n/.test(text)?text.replace(/^\\multitest\r?\n/,'').replace(/^\\testcase(?:\r?\n|$)/gm,''):text
+}
 const sample=(i:number)=>'example.'+String(i+1).padStart(2,'0')
 
 export function previewKey(p:Problem) {
@@ -87,8 +90,8 @@ export async function renderPdf(p:Problem,root?:string) {
     }
     await fs.writeFile(join(cwd,'problem.tex'),source)
     for(const [i,pair] of p.examples.entries()){
-      await fs.writeFile(join(cwd,sample(i)),pair.input)
-      await fs.writeFile(join(cwd,sample(i)+'.a'),pair.output)
+      await fs.writeFile(join(cwd,sample(i)),visibleExample(pair.input))
+      await fs.writeFile(join(cwd,sample(i)+'.a'),visibleExample(pair.output))
     }
     const {file,args,env}=await engine()
     const flags=['-no-shell-escape','-halt-on-error','-interaction=nonstopmode','-file-line-error','statement.tex']

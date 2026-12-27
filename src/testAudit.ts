@@ -2,11 +2,35 @@ import {createHash} from 'node:crypto'
 import {open} from 'node:fs/promises'
 import {join} from 'node:path'
 import {isDeepStrictEqual} from 'node:util'
-import {readTestSheet,readTestState,testMetadata,type TestSheet} from './testEditor'
+import {apiDisplay,type ApiDisplay} from './testSamples'
+import {readTestSheet,readTestState,sheetXml,testMetadata,type TestSheet} from './testEditor'
 import {inputIds,parseJudging,type TestPlan} from './testFiles'
 import {parseTestSet} from './testGroups'
 import type {Project} from './project'
 import {hash} from './versions'
+
+export function importSamples(plan:TestPlan,examples:Project['data']['examples'],tests:(ApiDisplay & {index:number;useInStatements:boolean})[]){
+  if(!plan.judging) throw Error('Нет XML для привязки примеров.')
+  const ids=inputIds([...plan.files.keys()])
+  const state=parseTestSet(parseJudging(plan.judging),ids)
+  const sheet={revision:'',...testMetadata(ids,state)}
+  if(!Array.isArray(tests)||tests.length!==ids.length) throw Error('Количество тестов в API и ZIP различается.')
+  let index=0,changed=false
+  for(const [i,row] of sheet.rows.entries()){
+    const item=tests[i]
+    if(item.index!==i+1||item.useInStatements!==row.sample) throw Error('Порядок примеров в API и ZIP различается.')
+    const {display}=apiDisplay(item)
+    if(display){row.display=display;changed=true}
+    if(!row.sample) continue
+    const pair=examples[index++]
+    if(!pair) throw Error('В пакете не хватает открытых примеров.')
+    if(display?.log!==undefined) Object.assign(pair,{interactionLog:display.log})
+    if(display?.input!==undefined) pair.input=display.input
+    if(display?.output!==undefined) pair.output=display.output
+  }
+  if(index!==examples.length) throw Error('Проверьте число примеров в пакете.')
+  if(changed) plan.judging=sheetXml({...state,ids},sheet)
+}
 
 // Take the baseline from the validated archive stream, never from editable files.
 export function packageSnapshot(plan:TestPlan,revision:number){
@@ -87,7 +111,7 @@ export async function auditTests(p:Project,examples:Project['data']['examples'],
   if(samples.length!==examples.length)
     warnings.push('В XML отмечено примеров: '+samples.length+', в условии: '+examples.length+'.')
   samples.forEach((id,i)=>{
-    if(!examples[i]) return
+    if(!examples[i]||sheet.rows[Number(id)-1]?.display?.input===examples[i].input) return
     const input=examples[i].input.replace(/\r\n/g,'\n')
     if(files.get(id)!==hash(input)&&files.get(id)!==hash(input.replace(/\n/g,'\r\n')))
       warnings.push('Пример '+(i+1)+' и вход '+id+' различаются. Проверьте порядок и специальную разметку примера.')

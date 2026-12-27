@@ -51,6 +51,8 @@ h2 { font-size:18px }
 #addExample { background:var(--tint); color:var(--accent); padding-block:7px }
 .exampleRow { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) auto; gap:12px; align-items:start; margin-bottom:18px }
 .exampleRow label { display:grid; gap:5px; min-width:0 }
+.rowDetail textarea { display:block; min-height:72px; resize:vertical; border:1px solid var(--border); padding:6px; margin:4px 0 }
+.rowDetail textarea:focus { outline:1px solid var(--accent) }
 .exampleRow textarea { min-height:104px; resize:vertical; border:1px solid var(--line); border-radius:8px; padding:10px 12px; line-height:1.55; color:var(--ink) }
 .exampleRow textarea:focus { border-color:var(--accent); outline:1px solid var(--accent) }
 .exampleActions { display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-top:26px }
