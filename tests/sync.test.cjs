@@ -399,7 +399,13 @@ test('после HTTP 429 чтение списка тестов повторя�
   const read=()=>api.call('problem.tests',{problemId:'123',testset:'tests'})
   assert.deepEqual(await read(),[])
   assert.equal(requests,2)
-  await assert.rejects(read(),/429/)
+  await assert.rejects(read(),error=>{
+    assert.match(error.message,/429/)
+    assert.deepEqual(require('../dist/polygon').polygonFailures(error),[
+      {method:'problem.tests',status:429},{method:'problem.tests',status:429}
+    ])
+    return true
+  })
   assert.equal(requests,4)
 })
 
@@ -412,4 +418,13 @@ test('проверки владельца из разных подключени
   const auth={id:'123',key:'key',secret:'secret'}
   await Promise.all([new Polygon(auth).summary(),new Polygon(auth).summary()])
   assert.ok(times[1]-times[0]>=950)
+})
+
+test('PD-35 синхронный сбой транспорта сохраняет метод и сетевой код',async t=>{
+  const api=new Polygon({id:'5',key:'test',secret:'test'})
+  t.mock.method(global,'fetch',()=>{throw Object.assign(Error('private'),{code:'EPIPE'})})
+  await assert.rejects(api.call('problem.saveTest',{problemId:'5'}),error=>{
+    assert.deepEqual(require('../dist/polygon').polygonFailures(error),[{method:'problem.saveTest',code:'EPIPE'}])
+    return true
+  })
 })

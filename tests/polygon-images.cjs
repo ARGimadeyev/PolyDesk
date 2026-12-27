@@ -102,11 +102,16 @@ async function test(){
     await at('imageWidth').fill('4')
     await shot('center')
     await click('makeImage')
+    // Вложение добавляется асинхронно. После автосохранения кнопка уже недоступна.
+    await page.waitForFunction(()=>document.querySelector('#text').value.includes('\\begin{center}'))
     const code=await at('text').inputValue()
     assert.match(code,/\\begin\{center\}\n\\includegraphics\[width=4cm\]\{img-[a-f0-9]+\.png\}\n\\end\{center\}/)
     const name=code.match(/\{(img-.+\.png)\}/)[1]
-    await click('save')
-    assert.deepEqual((await openProject(root)).data.book.packages,['booktabs','mathtools'])
+    await page.waitForFunction(()=>document.querySelector('#status').textContent==='Сохранено')
+    assert.ok(await at('save').isDisabled())
+    const saved=(await openProject(root)).data
+    assert.equal(saved.legend,code)
+    assert.deepEqual(saved.book.packages,['booktabs','mathtools'])
     if(process.env.PHOTO_DEMO){
       const p=await openProject(root)
       await fs.writeFile(path.join(process.env.PHOTO_DEMO,'preview.pdf'),await renderPdf(p.data,p.root))

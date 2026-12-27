@@ -4,10 +4,10 @@ import {join} from 'node:path'
 import {createHash} from 'node:crypto'
 import {createReadStream} from 'node:fs'
 import {isDeepStrictEqual as equal} from 'node:util'
-import {GroupsDisabledError,type Polygon,type Remote} from './polygon'
+import {GroupsDisabledError,polygonFailures,withFailures,type Polygon,type Remote} from './polygon'
 import type {Project} from './project'
 import {checkOwner} from './testPush'
-import {updates,prepareUpdate} from './testUpdate'
+import {updates,prepareUpdate,selectedUpdates,validateBatch,type Update} from './testUpdate'
 import {parseJudging} from './testFiles'
 import {parseTestSet} from './testGroups'
 import {readTestState,sheetXml,type TestSheet} from './testEditor'
@@ -18,8 +18,8 @@ import {hash,type Choices} from './versions'
 type Row=TestSheet['rows'][number]
 type Group=TestSheet['groups'][number]
 type Pair=Omit<Row,'id'> & {input:string;answer?:string}
-type Api=Pick<Polygon,'summary'|'call'|'saveTestData'>
-type ApiTest={index:number;manual:boolean;useInStatements:boolean;inputBase64?:string;scriptLine?:string;
+type Api=Pick<Polygon,'summary'|'call'|'saveTestData'|'generationScript'>
+type ApiTest={index:number;manual:boolean;useInStatements:boolean;input?:string;inputBase64?:string;scriptLine?:string;
   points?:number;description?:string;group?:string}
 type ApiGroup={name:string;pointsPolicy:string;feedbackPolicy:string;dependencies:string[]}
 type Conflict={id:string;label:string;local:string;other:string}
@@ -53,19 +53,36 @@ async function matchPackageText(path:string,temp:string,known:Set<string>){
   if(known.has(key)) return key
 }
 
-async function fetchSet(api:Api,remote:Remote,root:string,width:number,base:TestSnapshot){
-  await checkOwner(api,remote)
+export type RowMapping={local:string[];server:string[]}
+export type MappingPlan={revision:string;rows:RowMapping}
+
+function identities(base:TestSnapshot,ids:string[],size:number,offset:number){
+  const known=new Map(base.rows.map((r,i)=>[r.id,i]))
+  if(!Array.isArray(ids)||ids.length!==size) throw Error('Укажите прежний номер каждой строки или + для новой.')
+  return Array.from(ids,(id,i)=>{
+    if(id==='+') return base.rows.length+offset+i
+    const index=known.get(id)
+    if(index===undefined) throw Error('Неизвестный или повторный номер теста.')
+    known.delete(id)
+    return index
+  })
+}
+
+async function fetchSet(api:Api,remote:Remote,root:string,width:number,base:TestSnapshot,mapping?:RowMapping|'preview',afterWrite=false){
+  // Restoring the last changed field makes a Polygon working copy clean again.
+  const modified=await checkOwner(api,remote,afterWrite?null:remote.modified)
   async function metadata(){
     const tests=await api.call('problem.tests',{...params(remote),noInputs:'false'}) as ApiTest[]
     if(!Array.isArray(tests)||tests.length>100000) throw invalid()
+    const script=tests.some(t=>!t.manual)?await api.generationScript():undefined
     let groups:ApiGroup[]
     try {groups=await api.call('problem.viewTestGroup',params(remote)) as ApiGroup[]}
     catch(e){
       if(!(e instanceof GroupsDisabledError)||base.groups.length||tests.some(t=>t.group)) throw e
-      return {tests,groups:[],disabled:true}
+      return {tests,groups:[],disabled:true,script}
     }
     if(!Array.isArray(groups)||new Set(groups.map(g=>g.name)).size!==groups.length) throw invalid()
-    return {tests,groups,disabled:false}
+    return {tests,groups,disabled:false,script}
   }
   const first=await metadata()
   const rows:Row[]=[],dir=join(root,'tests')
@@ -96,7 +113,7 @@ async function fetchSet(api:Api,remote:Remote,root:string,width:number,base:Test
       feedbackPolicy:g.feedbackPolicy.toLowerCase(),pointsPolicy:g.pointsPolicy.toLowerCase().replace('_','-')}
   })
   if(!equal(first,await metadata())) throw stale()
-  await checkOwner(api,remote)
+  await checkOwner(api,remote,modified)
   const files=(await testDisk(root)).files
   const rawHash=hash(JSON.stringify([...files]))
   const inputs=new Set<string>(),answers=new Set<string>()
@@ -111,7 +128,8 @@ async function fetchSet(api:Api,remote:Remote,root:string,width:number,base:Test
     else await fs.rm(temp,{force:true})
   }
   const prior=new Map(base.files)
-  const order=align(pairs(base.rows,prior),pairs(rows,new Map([...files,...variants])))
+  const order=mapping==='preview'?rows.map((_,i)=>i):mapping?identities(base,mapping.server,rows.length,mapping.local.length):
+    align(pairs(base.rows,prior),pairs(rows,new Map([...files,...variants])))
   for(const [i,key] of order.entries()){
     const old=base.rows[key]
     if(!old) continue
@@ -125,7 +143,13 @@ async function fetchSet(api:Api,remote:Remote,root:string,width:number,base:Test
     if(score(old.points)===score(rows[i].points)) rows[i].points=old.points
   }
   const recheck=async()=>{if(!equal(first,await metadata())) throw stale()}
-  return {rows,groups,files,order,metadata:hash(JSON.stringify([first,rawHash])),recheck}
+  // Include statement overrides and unknown fields in post-write verification.
+  // The text view of an input is lossy. Its exact bytes are checked via files.
+  const extras={
+    tests:first.tests.map(({input,inputBase64,description,group,points,scriptLine,...rest})=>rest),
+    groups:first.groups.map(({feedbackPolicy,pointsPolicy,dependencies,...rest})=>rest)
+  }
+  return {rows,groups,files,order,extras,modified,script:first.script,disabled:first.disabled,metadata:hash(JSON.stringify([first,rawHash])),recheck}
 }
 
 const score=(points:string)=>points.replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'')
@@ -241,10 +265,11 @@ function orderGroups(base:Group[],local:Group[],server:Group[],picked:Map<string
 }
 
 function combine(base:TestSnapshot,state:Awaited<ReturnType<typeof readTestState>>,disk:Awaited<ReturnType<typeof testDisk>>,
-  remote:Awaited<ReturnType<typeof fetchSet>>,choices?:Choices){
+  remote:Awaited<ReturnType<typeof fetchSet>>,choices?:Choices,mapping?:RowMapping){
   const before=pairs(base.rows,new Map(base.files)),local=pairs(state.sheet.rows,disk.files),other=pairs(remote.rows,remote.files)
-  const old=before.map((_,i)=>i),mine=align(before,local),theirs=remote.order
-  const report={mine:[] as string[],theirs:[] as string[],conflicts:[] as Conflict[]}
+  const old=before.map((_,i)=>i),mine=mapping?identities(base,mapping.local,local.length,0):align(before,local),theirs=remote.order
+  const report={mine:[] as string[],theirs:[] as string[],conflicts:[] as Conflict[],notes:[] as string[]}
+  if(mapping) report.notes.push('Проверьте выбранное сопоставление и порядок перед Pull. Для Push потребуется обычное сравнение.')
   function choose(id:string,label:string,left:string,right:string){
     report.conflicts.push({id,label,local:left,other:right})
     const side=choices?.[id]
@@ -270,7 +295,15 @@ function combine(base:TestSnapshot,state:Awaited<ReturnType<typeof readTestState
   const rows:Row[]=[],sources:Pair[]=[]
   const selected=new Map<number,Pair>()
   for(const key of new Set([...old,...mine,...theirs])){
-    const l=local[localIndex.get(key)??-1],r=other[remoteIndex.get(key)??-1]
+    const index=remoteIndex.get(key)??-1
+    const l=local[localIndex.get(key)??-1],r=other[index]
+    // A previous mode switch can have succeeded before we saved the new base.
+    // Keep the XML spelling when both sides reached the same numeric score.
+    if(l&&r&&l.points!==r.points&&/^\d+(?:\.\d+)?$/.test(l.points)&&
+      score(l.points)===score(r.points)&&before[key]?.points!==r.points){
+      r.points=l.points
+      remote.rows[index].points=l.points
+    }
     const label='Тест '+(base.rows[key]?.id??'новый № '+(key-before.length+1))
     const row=merge('row:'+key,label,before[key],l,r)
     if(row) selected.set(key,row)
@@ -287,6 +320,9 @@ function combine(base:TestSnapshot,state:Awaited<ReturnType<typeof readTestState
   }
   const byName=(groups:Group[])=>new Map(groups.map(g=>[g.name,g]))
   const b=byName(base.groups),l=byName(state.sheet.groups),r=byName(remote.groups)
+  if([...l.keys()].some(name=>!r.has(name))||[...r.keys()].some(name=>!l.has(name))){
+    report.notes.push('Пустые группы, переименование и удаление доступны в папке. В API нет отдельных команд для этих действий. Новую группу можно добавить с новым тестом.')
+  }
   const picked=new Map<string,Group>()
   for(const name of new Set([...l.keys(),...r.keys(),...b.keys()])){
     const local=l.get(name),prior=b.get(name),server=r.get(name)
@@ -307,7 +343,7 @@ function combine(base:TestSnapshot,state:Awaited<ReturnType<typeof readTestState
     pending.push(...group.dependencies)
   }
   const groups=orderGroups(base.groups,state.sheet.groups,remote.groups,picked,report,choose)
-  return {report,rows,groups,sources,stable:!orderHere&&!orderThere}
+  return {report,rows,groups,sources,identities:result,stable:!mapping&&!orderHere&&!orderThere}
 }
 
 // Project supported changes onto the imported XML, never onto unsubmitted IDE
@@ -323,52 +359,181 @@ function serverXml(base:TestSnapshot,original:string|undefined,order:number[],ro
   return {xml,xmlHash:hash(xml)}
 }
 
-export async function compareSet(api:Api,p:Project,remote:Remote,base:TestSnapshot,apply?:{
-  revision:string;choices?:Choices;history:TestHistory;bind:(snapshot:TestSnapshot)=>Promise<void>;update?:string
-}){
+type ApplySet={
+  revision:string;choices?:Choices;history:TestHistory;bind:(snapshot:TestSnapshot)=>Promise<void>
+  update?:string[];readBase:()=>Promise<TestSnapshot|undefined>;beforePush:()=>void
+}
+
+function failureText(error:unknown){
+  return polygonFailures(error).map(({method,status,retryAfter,code})=>
+    [method,status&&'HTTP '+status,retryAfter&&'Retry-After '+retryAfter,code].filter(Boolean).join(' · ')
+  ).join('. ')
+}
+
+class InterruptedPush extends Error {
+  readonly remaining:Set<string>
+  constructor(completed:number,selected:Update[],reason:unknown){
+    super('Подтверждено '+completed+' из '+selected.length+'. '+(reason instanceof Error?reason.message:'Отправка остановлена.'))
+    withFailures(this,reason)
+    this.remaining=new Set(selected.slice(completed).map(c=>c.key))
+  }
+}
+
+function interrupted(message:string,failures:unknown[]){
+  const details=failures.map((error,i)=>(i?' Сверка — ':' Первый сбой — ')+(failureText(error)||'нет данных запроса')+'.')
+  return withFailures(Error(message+details.join('')),...failures)
+}
+
+async function pushSet(api:Api,p:Project,remote:Remote,base:TestSnapshot,apply:ApplySet,
+  state:Awaited<ReturnType<typeof readTestState>>,files:Map<string,string>,server:Awaited<ReturnType<typeof fetchSet>>,
+  changes:ReturnType<typeof updates>,width:number,tmp:string){
+  const selected=selectedUpdates(changes,apply.update)
+  await validateBatch(p.root,selected,files,server)
+  async function checkBase(){
+    if(!equal(await apply.readBase(),base)) throw Error('Общая версия изменилась. Сравните набор заново.')
+  }
+  let completed=0,attempted=false
+  try {
+    for(const change of selected){
+      const {expected,args}=await prepareUpdate(p.root,change,state.sheet,files,server)
+      const projectSnapshot=():TestSnapshot=>({revision:remote.revision,files:[...expected.files],
+        ...serverXml(base,state.original,server.order,expected.rows,expected.groups),
+        rows:expected.rows,groups:expected.groups})
+      let snapshot=projectSnapshot()
+      await checkOwner(api,remote)
+      await server.recheck()
+      await checkBase()
+      if((await readTestState(p)).sheet.revision!==state.sheet.revision) throw stale()
+      if(!attempted) apply.beforePush()
+      attempted=true
+      const failures:unknown[]=[]
+      const unverified=()=>interrupted('Не удалось подтвердить запись, ответ .a или неизменность остальных тестов. Проверьте черновик Polygon. Запись не повторялась.',failures)
+      const target=change.method==='problem.enablePoints'?{problemId:String(remote.id)}:params(remote)
+      try {await api.call(change.method,{...target,...args})}
+      catch(error){failures.push(error)}
+      // A transport error can follow a successful write. Only retry reading.
+      const verify=async()=>{
+        const dir=await fs.mkdtemp(join(tmp,'verify-'))
+        try {return await fetchSet(api,remote,dir,width,snapshot,undefined,true)}
+        finally {await fs.rm(dir,{recursive:true,force:true})}
+      }
+      let saved:typeof server
+      try {saved=await verify()}
+      catch(error){
+        failures.push(error)
+        if(failures.length>1||selected.length===1) throw unverified()
+        try {saved=await verify()} catch(recheck){
+          failures.push(recheck)
+          throw unverified()
+        }
+      }
+      // Re-enabling points can reveal the previous scores. A fresh setup may instead
+      // start at zero. Confirm only these outcomes and leave other values for Pull.
+      if(change.method==='problem.enablePoints'&&args.enable==='true'&&
+        saved.rows.length===expected.rows.length&&saved.rows.every(row=>score(row.points)==='0')){
+        expected.rows=expected.rows.map((row,i)=>({...row,points:saved.rows[i].points}))
+        snapshot=projectSnapshot()
+      }
+      const disabled=change.method==='problem.enableGroups'?args.enable==='false':server.disabled
+      // Polygon can restore the old assignments and policies when re-enabled.
+      // Only accept the exact XML group state, keeping all other server fields.
+      if(change.method==='problem.enableGroups'&&!disabled&&saved.groups.length){
+        expected.groups=state.sheet.groups
+        expected.rows=expected.rows.map((row,i)=>({...row,group:state.sheet.rows[i].group}))
+        snapshot=projectSnapshot()
+      }
+      const groupExtras=change.method==='problem.enableGroups'?expected.groups.map(({name})=>({name})):server.extras.groups
+      const script=change.method==='problem.saveScript'?args.source:server.script
+      if(saved.script!==script||saved.disabled!==disabled||!equal(saved.rows,expected.rows)||!equal(saved.groups,expected.groups)||
+        !equal(saved.files,expected.files)||!equal(saved.extras,{tests:server.extras.tests,groups:groupExtras})) throw unverified()
+      await checkBase()
+      try {await apply.bind(snapshot)}
+      catch {throw interrupted('Черновик Polygon обновлён, но общая версия не сохранена. Сравните набор заново.',failures)}
+      remote={...remote,modified:saved.modified}
+      server=saved
+      base=snapshot
+      completed++
+      if(failures.length&&completed<selected.length)
+        throw interrupted('Изменение подтверждено повторным чтением после сбоя. Проверьте оставшиеся правки.',failures)
+    }
+  } catch(e){
+    if(attempted&&selected.length>1) throw new InterruptedPush(completed,selected,e)
+    throw e
+  }
+}
+
+function mappingRevision(base:TestSnapshot,sheet:TestSheet,server:string,remote:Remote){
+  return hash(JSON.stringify([base,sheet.revision,server,remote.id,remote.revision,remote.modified]))
+}
+
+export async function previewMapping(api:Api,p:Project,remote:Remote,base:TestSnapshot){
+  const {sheet,width}=await readTestState(p)
+  const tmp=await fs.mkdtemp(join(tmpdir(),'polydesk-map-'))
+  try {
+    const server=await fetchSet(api,remote,tmp,width??base.rows[0]?.id.length??2,base,'preview')
+    const disk=await testDisk(p.root)
+    if((await readTestState(p)).sheet.revision!==sheet.revision) throw stale()
+    const lines=(rows:Row[],files:Map<string,string>)=>pairs(rows,files).map((item,i)=>({id:rows[i].id,text:describe(item)}))
+    return {revision:mappingRevision(base,sheet,server.metadata,remote),base:lines(base.rows,new Map(base.files)),
+      local:lines(sheet.rows,disk.files),server:lines(server.rows,server.files)}
+  } finally {await fs.rm(tmp,{recursive:true,force:true})}
+}
+
+export async function compareSet(api:Api,p:Project,remote:Remote,base:TestSnapshot,apply?:ApplySet,mapping?:MappingPlan){
+  let notice:string|undefined
+  let result:Awaited<ReturnType<typeof compareCurrent>>
+  try {
+    result=await compareCurrent(api,p,remote,base,apply,mapping)
+  } catch(e){
+    if(!(e instanceof InterruptedPush)||!apply?.update) throw e
+    notice=e.message
+    try {
+      const latest=await apply.readBase()
+      if(!latest) throw Error('Нет общей версии.')
+      base=latest
+      remote={...remote,modified:(await api.summary()).modified}
+      result=await compareCurrent(api,p,remote,base)
+      result.updates=result.updates.filter(c=>e.remaining.has(c.key))
+    } catch(error){
+      throw withFailures(Error(notice+' Не удалось обновить сравнение. '+(failureText(error)||'Сравните заново.')),e,error)
+    }
+  }
+  return {...result,remote,baseRevision:base.revision,notice}
+}
+
+async function compareCurrent(api:Api,p:Project,remote:Remote,base:TestSnapshot,apply?:ApplySet,mapping?:MappingPlan){
   const state=await readTestState(p)
   if(p.readonly||state.set.getAttribute('name')!=='tests'||base.revision>remote.revision)
     throw Error('Для сравнения нужен доступный для записи набор tests и актуальная рабочая копия.')
   const width=state.width??state.ids[0]?.length??base.rows[0]?.id.length??2
   const tmp=await fs.mkdtemp(join(tmpdir(),'polydesk-pull-'))
   try {
-    const server=await fetchSet(api,remote,tmp,width,base)
+    if(mapping&&(!Array.isArray(mapping.rows?.local)||!Array.isArray(mapping.rows?.server))) throw stale()
+    const server=await fetchSet(api,remote,tmp,width,base,mapping?.rows)
+    if(mapping&&mapping.revision!==mappingRevision(base,state.sheet,server.metadata,remote)) throw stale()
     const disk=await testDisk(p.root)
     const current=await readTestState(p)
     if(current.sheet.revision!==state.sheet.revision) throw stale()
     const revision=hash(JSON.stringify([p.root,base,remote.id,remote.revision,remote.modified,
-      state.sheet.revision,[...disk.files],server.metadata,[...server.files]]))
+      state.sheet.revision,mapping,[...disk.files],server.metadata,[...server.files]]))
     if(apply&&apply.revision!==revision) throw stale()
-    const {report,rows,groups,sources,stable}=combine(base,state,disk,server,apply?.choices)
+    const {report,rows,groups,sources,identities,stable}=combine(base,state,disk,server,apply?.choices,mapping?.rows)
     const changes=stable&&!report.theirs.length&&base.revision===remote.revision
-      ?updates(state.sheet,disk.files,server):[]
+      ?updates(state.sheet,disk.files,server,report.notes):[]
+    if(state.sheet.rows.some((row,i)=>row.method==='generated'&&row.cmd!==server.rows[i]?.cmd)&&!changes.some(c=>c.method==='problem.saveScript'))
+      report.notes.push('Проверьте генерацию в Polygon. Автоматически меняются только параметры прежнего генератора для закрытых тестов с явным номером и готовой парой файлов.')
     const options=changes.map(({key,label,detail})=>({key,label,detail}))
     if(!apply) return {revision,...report,updates:options}
     if(apply.update!==undefined){
-      const change=changes.find(c=>c.key===apply.update)
-      if(!change) throw stale()
-      const {expected,args}=await prepareUpdate(p.root,change,state.sheet,disk.files,server)
-      const snapshot:TestSnapshot={revision:remote.revision,files:[...expected.files],
-        ...serverXml(base,current.original,server.order,expected.rows,expected.groups),
-        rows:expected.rows,groups:expected.groups}
-      const verify=join(tmp,'verify')
-      await fs.mkdir(verify)
-      await checkOwner(api,remote)
-      await server.recheck()
-      if((await readTestState(p)).sheet.revision!==state.sheet.revision) throw stale()
-      try {
-        await api.call(change.method,{...params(remote),...args})
-        const saved=await fetchSet(api,{...remote,modified:true},verify,width,snapshot)
-        if(!equal(saved.rows,expected.rows)||!equal(saved.groups,expected.groups)||!equal(saved.files,expected.files))
-          throw stale()
-      } catch {
-        throw Error('Не удалось подтвердить запись, ответ .a или неизменность остальных тестов. Проверьте черновик Polygon и сравните заново. Запись не повторялась.')
-      }
-      try {await apply.bind(snapshot)}
-      catch {throw Error('Черновик Polygon обновлён, но общая версия не сохранена. Сравните набор заново.')}
+      await pushSet(api,p,remote,base,apply,state,disk.files,server,changes,width,tmp)
       return {revision,...report,updates:[]}
     }
-    const xml=sheetXml(state,{revision:state.sheet.revision,rows,groups})
+    const prior=base.xml&&hash(base.xml)===base.xmlHash&&(rows.some(row=>!row.id)||groups.some(g=>!g.id))
+      ?parseTestSet(parseJudging(base.xml),base.rows.map(r=>r.id)):undefined
+    const xml=sheetXml(state,{revision:state.sheet.revision,rows,groups},prior?{
+      rows:identities.map(key=>prior.tests[key]),
+      groups:new Map(prior.nodes.map(node=>[node.getAttribute('name')!,node]))
+    }:undefined)
     const paths=new Map<string,string>()
     for(const [name,key] of server.files) paths.set(key,join(tmp,'tests',name))
     for(const [name,key] of disk.files) paths.set(key,join(p.root,'tests',name))

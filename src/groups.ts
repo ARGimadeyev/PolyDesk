@@ -151,7 +151,7 @@ function showTestHistory(result:Extract<Reply,{kind:'testHistory'|'testVersion'}
     add(bar,'b','История набора')
     testButton(bar,'Сохранить снимок',()=>run('checkpointTests'),'checkpointTests')
     testButton(bar,'Закрыть',()=>box.remove())
-    add(box,'div','Последние 20 снимков входов, ответов и judging.xml на этом устройстве. Условие и Polygon не меняются.')
+    add(box,'div','Последние 20 снимков тестов, judging.xml и примеров на этом устройстве. Восстановление не меняет Polygon.')
     for(const row of result.list){
       const label=new Date(row.time).toLocaleString('ru')+' · Сравнить'
       testButton(add(box,'div',''),label,()=>run('testVersion',row.id)).className='testVersion'
@@ -162,7 +162,15 @@ function showTestHistory(result:Extract<Reply,{kind:'testHistory'|'testVersion'}
   testButton(bar,'К списку',()=>run('testHistory'))
   testButton(bar,'Отмена',()=>box.remove())
   const {added,changed,removed}=result
-  if(!added.length&&!changed.length&&!removed.length){
+  if(result.exampleChanges){
+    add(box,'pre',result.exampleDiff.join('\n'))
+    const label=add(box,'label','')
+    const choice=add(label,'input','')
+    choice.id='restoreExamples'
+    choice.type='checkbox'
+    add(label,'span','Также заменить все примеры условия из снимка ('+result.priorCount+' → '+result.exampleCount+'). Без отметки примеры сохранятся.')
+  }else if(result.exampleCount===undefined) add(box,'div','В старом снимке нет примеров условия.')
+  if(!added.length&&!changed.length&&!removed.length&&!result.exampleChanges){
     add(box,'div','Снимок совпадает с файлами на диске.')
     return
   }

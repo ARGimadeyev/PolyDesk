@@ -118,6 +118,7 @@ function comparison(plan:Extract<Reply,{kind:'comparison'}>) {
     const button=add(details,'button','Сравнить тесты и ответы')
     button.id='compareTests'
     button.onclick=()=>run('compareTests')
+    testButton(details,'Сопоставить номера вручную',()=>run('mapTests'),'mapTests')
     add(details,'small','Чтение входов, ответов и групп tests из рабочей копии. Для большого набора потребуется время.')
   }
   if(!sync.blocked&&!sync.pull&&sync.baseRevision===remote.revision&&remote.access==='OWNER'){
@@ -159,10 +160,48 @@ function comparison(plan:Extract<Reply,{kind:'comparison'}>) {
   }
 }
 
+function checkedUpdates(){
+  return Array.from(details.querySelectorAll<HTMLInputElement>('#testUpdates input:checked'),el=>el.value)
+}
+
+function updateSelectionCount(){
+  const count=checkedUpdates().length
+  field('reviewUpdates').disabled=!count
+  byId('reviewUpdates').textContent='Проверить выбор ('+count+')'
+}
+
+function showTestMapping(plan:Extract<Reply,{kind:'testMapping'}>){
+  showPanel('Сопоставление тестов',['returnToComparison'])
+  add(details,'p','Для каждой строки укажите номер из общей версии через пробел, в текущем порядке. Для нового теста введите +. Например, 02 01 означает перестановку первых двух тестов.')
+  add(details,'p','Пропущенные номера считаются удалёнными на этой стороне. Проверьте изменения перед Pull. Push при ручном сопоставлении отключён.').className='blocked'
+  for(const [label,rows,key] of [['Общая версия',plan.base,''],['В папке',plan.local,'localMapping'],['В Polygon',plan.server,'serverMapping']] as const){
+    add(details,'h3',label+' · '+rows.length)
+    const list=add(details,'details','')
+    add(list,'summary','Номера, хеши и свойства')
+    add(list,'pre',rows.map(r=>r.id+' · '+r.text).join('\n'))
+    if(!key) continue
+    const box=add(details,'label','Номера общей версии · '+label)
+    box.id=key
+    const input=add(box,'textarea','')
+    input.rows=2
+    input.spellcheck=false
+    input.placeholder='01 02 …'
+    if(key==='localMapping') input.value=rows.map(r=>r.id).join(' ')
+  }
+  testButton(details,'Проверить сопоставление',()=>run('compareTests','mapped'),'checkMapping')
+  byId('serverMapping').querySelector('textarea')!.focus()
+}
+
 function showSetComparison(plan:Extract<Reply,{kind:'setComparison'}>){
   const {remote,mine,theirs,conflicts}=plan
   const canPull=theirs.length>0||plan.baseRevision!==remote.revision
-  showPanel('Тесты и группы · Polygon',canPull?['returnToComparison','pullTests']:['returnToComparison'])
+  const buttons=['returnToComparison']
+  if(canPull) buttons.push('pullTests')
+  if(plan.updates.length) buttons.push('reviewUpdates')
+  const title='Тесты и группы · Polygon'
+  showPanel(title,buttons)
+  if(plan.notice) add(details,'p',plan.notice).className='blocked'
+  for(const note of plan.notes) add(details,'p',note).className='blocked'
   add(details,'div',remote.owner+'/'+remote.name+' · #'+remote.id+' · общая r'+plan.baseRevision+' → r'+remote.revision+
     (remote.modified?' · есть правки в черновике':'')).className='remote'
   add(details,'p','Сравнение с общей версией. Для входа и ответа показано начало SHA-256. Вход, ответ и свойства теста выбираются вместе.')
@@ -173,12 +212,43 @@ function showSetComparison(plan:Extract<Reply,{kind:'setComparison'}>){
   if(!mine.length&&!theirs.length) add(details,'p','Тесты и группы совпадают.')
   if(plan.updates.length){
     add(details,'h3','Push в черновик')
-    add(details,'p','Выберите одну правку. Перед записью PolyDesk ещё раз проверит набор. Ответ .a сверяется с Polygon и остаётся в папке.')
+    add(details,'p',plan.notice?'Отметьте оставшиеся правки для повторной проверки.':'Отметьте тесты и группы для отправки. Остальные изменения останутся в папке.')
+    const list=add(details,'div','')
+    list.id='testUpdates'
+    list.className='diffGroup'
+    list.onchange=updateSelectionCount
     for(const entry of plan.updates){
-      const article=add(details,'article','')
+      const article=add(list,'article','')
+      const label=add(article,'label','')
+      const box=add(label,'input','')
+      box.type='checkbox'
+      box.value=entry.key
+      add(label,'b',entry.label)
       add(article,'pre',entry.detail)
-      const button=add(article,'button','Отправить · '+entry.label)
-      button.onclick=()=>run('updateTests',entry.key)
+    }
+    byId('reviewUpdates').onclick=()=>{
+      const keys=new Set(checkedUpdates())
+      details.hidden=true
+      impact.hidden=false
+      impact.replaceChildren()
+      panelActions('Push · Проверка выбранных правок ('+keys.size+')',['backToUpdates','updateTests'])
+      add(impact,'div',details.querySelector('.remote')!.textContent!).className='remote'
+      add(impact,'p','Записи выполняются по очереди. При сбое подтверждённые правки останутся в черновике. Ответы .a только сверяются. Коммита нет.').className='blocked'
+      for(const entry of plan.updates){
+        if(!keys.has(entry.key)) continue
+        const article=add(impact,'article','')
+        add(article,'b',entry.label)
+        add(article,'pre',entry.detail)
+      }
+      byId('backToUpdates').focus()
+    }
+    byId('backToUpdates').onclick=()=>{
+      notice('')
+      details.hidden=false
+      impact.hidden=true
+      impact.replaceChildren()
+      panelActions(title,buttons)
+      byId('reviewUpdates').focus()
     }
   } else if(!canPull&&mine.length){
     add(details,'p','Нет доступных правок для Push. Проверьте порядок, группы и наличие .a. Отправить можно закрытый ручной тест или настройки существующей группы.')
