@@ -3,6 +3,8 @@ import {join} from 'node:path'
 import {createHash,randomUUID} from 'node:crypto'
 import {fileStamp} from './createdFiles'
 import {entries,testFile} from './testFiles'
+import {openProject,snapshotExamples,type Project} from './project'
+import {checkExamples} from './model'
 import {hash,load,store} from './versions'
 
 type Manifest=Map<string,string>
@@ -51,6 +53,11 @@ function differences(current:Manifest,target:Manifest){
   return {changed,added,removed}
 }
 
+function examplesOf(project:Project){
+  return {examples:project.data.examples.map(({input,output})=>({input,output})),exampleExtras:snapshotExamples(project,project.data)}
+}
+type Examples=ReturnType<typeof examplesOf>
+
 export class TestHistory {
   private folder:string
   private blobs:string
@@ -65,7 +72,17 @@ export class TestHistory {
   }
   private async manifest(id:string){
     if(!snapshotName.test(id)) throw damaged()
-    const data=await load(join(this.folder,id))
+    const record=await load(join(this.folder,id))
+    const data=Array.isArray(record)?record:record?.files
+    let linked:Examples|undefined
+    if(!Array.isArray(record)){
+      if(!record?.linked||record.digest!==hash(JSON.stringify([data,record.linked]))) throw damaged()
+      const {examples,exampleExtras}=record.linked
+      checkExamples(examples)
+      if(!Array.isArray(exampleExtras)||exampleExtras.length!==examples.length||
+        exampleExtras.some(x=>x!==null&&typeof x!=='string')) throw damaged()
+      linked={examples,exampleExtras}
+    }
     if(!Array.isArray(data)) throw damaged()
     const files:Manifest=new Map()
     for(const entry of data){
@@ -73,7 +90,7 @@ export class TestHistory {
         typeof entry[1]!=='string'||!digestName.test(entry[1])||files.has(entry[0])) throw damaged()
       files.set(entry[0],entry[1])
     }
-    return files
+    return {files,linked}
   }
   private async save(current:Awaited<ReturnType<typeof testDisk>>){
     const list=await this.list()
@@ -93,16 +110,21 @@ export class TestHistory {
       } else if(await digest(path,found)!==key) throw damaged()
     }
     if(token(await scan(this.root))!==token(current.stamps)) throw changed()
-    if(list.length&&token(await this.manifest(list[0].id))===token(current.files)) return
+    const linked=examplesOf(await openProject(this.root))
+    if(list.length){
+      const last=await this.manifest(list[0].id)
+      if(token(last.files)===token(current.files)&&JSON.stringify(last.linked)===JSON.stringify(linked)) return
+    }
     const id=Math.max(Date.now(),(list[0]?.time??0)+1)+'-'+randomUUID()
-    await store(join(this.folder,id),[...current.files])
+    const files=[...current.files]
+    await store(join(this.folder,id),{files,linked,digest:hash(JSON.stringify([files,linked]))})
   }
   // Do not evict the selected version until its replacement has been verified.
   private async prune(){
     const list=await this.list()
     if(list.length<=20) return
     const known=new Set<string>()
-    for(const row of list.slice(0,20)) for(const key of (await this.manifest(row.id)).values()) known.add(key)
+    for(const row of list.slice(0,20)) for(const key of (await this.manifest(row.id)).files.values()) known.add(key)
     for(const row of list.slice(20)) await fs.unlink(join(this.folder,row.id))
     for(const key of await fs.readdir(this.blobs))
       if(digestName.test(key)&&!known.has(key)) await fs.unlink(join(this.blobs,key)).catch(()=>{})
@@ -111,22 +133,42 @@ export class TestHistory {
     await this.save(await testDisk(this.root))
     await this.prune()
   }
+  private async compare(id:string){
+    const {files:target,linked}=await this.manifest(id)
+    const current=await testDisk(this.root)
+    const now=examplesOf(await openProject(this.root))
+    const revision=hash(JSON.stringify([this.root,id,token(current.stamps),token(current.files),token(target),linked,now]))
+    return {target,current,revision,linked,now}
+  }
   async preview(id:string){
-    const target=await this.manifest(id)
-    const current=await testDisk(this.root)
-    const revision=hash(JSON.stringify([this.root,id,token(current.stamps),token(current.files),token(target)]))
-    return {id,revision,...differences(current.files,target)}
+    const {target,current,revision,linked,now}=await this.compare(id)
+    const exampleChanges=!!linked&&JSON.stringify(now)!==JSON.stringify(linked)
+    const exampleDiff:string[]=[]
+    if(linked&&exampleChanges){
+      const summary=(item:Examples['examples'][number]|undefined)=>item?
+        JSON.stringify([item.input.slice(0,100),item.output.slice(0,100)])+' · '+hash(JSON.stringify(item)).slice(0,12):'—'
+      for(let i=0;i<Math.max(now.examples.length,linked.examples.length);i++){
+        const a=now.examples[i],b=linked.examples[i]
+        const meta=now.exampleExtras?.[i]!==linked.exampleExtras?.[i]
+        if(!meta&&a?.input===b?.input&&a?.output===b?.output) continue
+        if(exampleDiff.length===50){exampleDiff.push('Показаны первые 50 изменений.');break}
+        exampleDiff.push('№ '+(i+1)+' · '+summary(a)+' → '+summary(b)+(meta?' · свойства изменятся':''))
+      }
+    }
+    return {id,revision,exampleChanges,exampleDiff,exampleCount:linked?.examples.length,
+      priorCount:now.examples.length,...differences(current.files,target)}
   }
-  async restore(id:string,revision:string){
-    const target=await this.manifest(id)
-    const current=await testDisk(this.root)
-    if(revision!==hash(JSON.stringify([this.root,id,token(current.stamps),token(current.files),token(target)]))) throw changed()
-    await this.replace(current,target,(_name,key)=>join(this.blobs,key))
+  async restore(id:string,revision:string,applyExamples?:(data:Examples)=>Promise<void>){
+    const {target,current,revision:actual,linked}=await this.compare(id)
+    if(revision!==actual||applyExamples&&!linked) throw changed()
+    await this.replace(current,target,(_name,key)=>join(this.blobs,key),
+      applyExamples&&linked?()=>applyExamples(linked):undefined)
   }
-  async replace(current:Awaited<ReturnType<typeof testDisk>>,target:Manifest,sourceFor:(name:string,key:string)=>string){
+  async replace(current:Awaited<ReturnType<typeof testDisk>>,target:Manifest,sourceFor:(name:string,key:string)=>string,
+    applyExamples?:()=>Promise<void>){
     for(const [name,key] of target) if(!allowed(name)||!digestName.test(key)) throw damaged()
     const diff=differences(current.files,target)
-    if(!diff.changed.length&&!diff.added.length&&!diff.removed.length) return
+    if(!diff.changed.length&&!diff.added.length&&!diff.removed.length&&!applyExamples) return
     const dir=join(this.root,'tests')
     await fs.mkdir(dir).catch(e=>{if(e.code!=='EEXIST') throw e})
     await entries(this.root)
@@ -169,6 +211,8 @@ export class TestHistory {
         const actual=await scan(this.root)
         if(actual.size!==expected.size||[...actual].some(([name,stamp])=>stamp!==expected.get(name))) throw changed()
         for(const [path,stamp] of moved) if(await inspect(path)!==stamp) throw changed()
+        // saveProject rolls back its own writes. Keep the tests' backups until it succeeds.
+        await applyExamples?.()
       } catch(error){
         for(const [path,stamp] of installed){
           if(await inspect(path).catch(()=>null)===stamp) await fs.unlink(path).catch(()=>{keep=true})

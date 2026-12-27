@@ -10,13 +10,14 @@ type Test={index:number;manual:boolean;scriptLine?:string;group?:string;useInSta
 type Group={name:string;pointsPolicy:string;feedbackPolicy:string;dependencies:string[]}
 const params=(remote:Remote)=>({problemId:String(remote.id),testset:'tests'})
 
-export async function checkOwner(api:Api,remote:Remote,modified=remote.modified){
+export async function checkOwner(api:Api,remote:Remote,modified:boolean|null=remote.modified){
   const item=await api.summary()
   if(remote.access!=='OWNER'||item.accessType!=='OWNER'||!remote.owner||remote.owner!==item.owner)
     throw Error('Для обмена тестами нужен подтверждённый владелец задачи.')
   if(pushBlock(remote)||item.id!==remote.id||item.name!==remote.name||item.revision!==remote.revision||
-    item.workingCopyRevision!==remote.working||item.modified!==modified)
+    item.workingCopyRevision!==remote.working||typeof item.modified!=='boolean'||(modified!==null&&item.modified!==modified))
     throw Error('Рабочая копия изменилась. Сравните с Polygon заново.')
+  return item.modified
 }
 
 async function list(api:Api,remote:Remote){

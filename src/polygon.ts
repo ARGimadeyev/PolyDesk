@@ -34,6 +34,39 @@ export function signed(method:string, values:Params, key:string, secret:string,
   return new URLSearchParams({...params,apiSig:prefix+digest})
 }
 
+// Keep only transport metadata. Response bodies, request parameters and exception text may contain credentials.
+type Failure={method:string;status?:number;retryAfter?:string;code?:string}
+const networkCodes=new Set(['ECONNRESET','ECONNREFUSED','ECONNABORTED','ETIMEDOUT','EPIPE','EAI_AGAIN','ENOTFOUND',
+  'ENETUNREACH','EHOSTUNREACH','ENETDOWN','EHOSTDOWN','EADDRNOTAVAIL','UND_ERR_SOCKET','UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT','ERR_TLS_CERT_ALTNAME_INVALID','CERT_HAS_EXPIRED'])
+const diagnostics=new WeakMap<Error|Response,Failure[]>()
+export function polygonFailures(error:unknown):Failure[]{
+  return error instanceof Error?diagnostics.get(error)??[]:[]
+}
+
+export function withFailures(error:Error,...sources:unknown[]){
+  diagnostics.set(error,sources.flatMap(polygonFailures))
+  return error
+}
+
+function transportError(error:unknown,method:string,response?:Response){
+  const cause=error instanceof Error?error.cause:undefined
+  const source=cause instanceof Error&&cause.cause?cause.cause:cause
+  const code=source&&typeof source==='object'&&'code' in source?source.code:
+    error instanceof Error&&'code' in error?error.code:undefined
+  const retry=response?.headers.get('retry-after')
+  const failure:Failure={method}
+  if(response) failure.status=response.status
+  if(retry&&(/^\d{1,12}$/.test(retry)||new Date(retry).toUTCString()===retry&&retry.endsWith(' GMT')))
+    failure.retryAfter=retry
+  if(typeof code==='string'&&networkCodes.has(code)) failure.code=code
+  else if(error instanceof Error&&['TimeoutError','AbortError'].includes(error.name)) failure.code=error.name
+  const result=error instanceof Error?error:Error('Ошибка запроса Polygon.')
+  const previous=response?diagnostics.get(response):undefined
+  diagnostics.set(result,previous?[...previous,failure]:[failure])
+  return result
+}
+
 export class Polygon {
   private last=-400
   constructor(private auth:Credentials) {
@@ -56,26 +89,41 @@ export class Polygon {
       form.set('file',new Blob([new Uint8Array(file)],{type:checkImage(file)==='png'?'image/png':'image/jpeg'}),values.name)
       body=form
     }
-    const response=await fetch('https://polygon.codeforces.com/api/'+method,{
-      method:'POST',body,redirect:'error',
-      signal:AbortSignal.timeout(method==='problem.package'?300000:25000),credentials:'omit'
-    })
+    let response:Response
+    try {
+      response=await fetch('https://polygon.codeforces.com/api/'+method,{
+        method:'POST',body,redirect:'error',
+        signal:AbortSignal.timeout(method==='problem.package'?300000:25000),credentials:'omit'
+      })
+    } catch(error){throw transportError(error,method)}
     if(response.status===429){
       await response.body?.cancel().catch(()=>{})
       const delay=Number(response.headers.get('retry-after')??(method==='problems.list'?8:2))
-      if(!retry||file||!retryReads.has(method)||!Number.isFinite(delay)||delay>10) throw new RateLimitError()
+      const limit=transportError(new RateLimitError(),method,response)
+      if(!retry||file||!retryReads.has(method)||!Number.isFinite(delay)||delay>10) throw limit
       await new Promise(resolve=>setTimeout(resolve,Math.max(2,delay)*1000))
-      return this.request(method,values,undefined,false)
+      try {
+        const next=await this.request(method,values,undefined,false)
+        diagnostics.set(next,polygonFailures(limit))
+        return next
+      } catch(error){
+        if(error instanceof Error) withFailures(error,limit,error)
+        throw error
+      }
     }
     return response
   }
   async call(method:string,values:Params,file?:Buffer) {
     const response=await this.request(method,values,file)
+    try {return await this.decode(method,response)}
+    catch(error){throw transportError(error,method,response)}
+  }
+  private async decode(method:string,response:Response){
     const limited=method==='problem.tests'||method==='problem.viewTestGroup'
       ?await this.readBytes(response,32*1024**2,method):undefined
     let body
     try { body=(limited?JSON.parse(limited.toString('utf8')):await response.json()) as {status:string;result:unknown;comment?:string} }
-    catch { throw Error('Polygon не вернул JSON. HTTP '+response.status) }
+    catch(cause){throw Error('Polygon не вернул JSON. HTTP '+response.status,{cause})}
     if(!response.ok || body.status!=='OK') {
       if(method==='problem.viewTestGroup'&&response.status===400&&body.status==='FAILED'&&
         body.comment==='testset: Test groups are disabled for the specified testset') throw new GroupsDisabledError()
@@ -113,20 +161,28 @@ export class Polygon {
     const method=answer?'problem.testAnswer':'problem.testInput'
     const response=await this.request(method,{problemId:this.auth.id,testset:'tests',testIndex:String(index)})
     if(!response.ok||!response.body||response.headers.get('content-type')?.includes('json'))
-      throw Error('Polygon не вернул '+(answer?'ответ':'вход')+' для теста № '+index+'. Набор не изменён.')
+      throw transportError(Error('Polygon не вернул '+(answer?'ответ':'вход')+' для теста № '+index+'. Набор не изменён.'),method,response)
     const fs=await import('node:fs/promises')
     const reader=response.body.getReader()
     const file=await fs.open(path,'wx',0o600)
     let size=0
     try {
       for(;;){
-        const {done,value}=await reader.read()
+        const {done,value}=await reader.read().catch(error=>{throw transportError(error,method,response)})
         if(done) break
         size+=value.length
         if(size>512*1024**2) throw Error('Файл теста превышает 512 МиБ.')
         await file.writeFile(value)
       }
     } finally {await reader.cancel().catch(()=>{});await file.close()}
+  }
+  async generationScript(){
+    const method='problem.script'
+    const response=await this.request(method,{problemId:this.auth.id,testset:'tests'})
+    try {
+      if(!response.ok||response.headers.get('content-type')?.includes('json')) throw Error('Не удалось получить сценарий tests.')
+      return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await this.readBytes(response,1024**2,method))
+    } catch(error){throw transportError(error,method,response)}
   }
   async statementPackages(){
     const files=await this.call('problem.files',{problemId:this.auth.id}) as {resourceFiles:{name:string}[]}

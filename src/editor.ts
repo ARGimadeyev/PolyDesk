@@ -258,11 +258,16 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
   try {
     await autoSaving
     const args=request(action,version)
-    if(action==='updateTests') args.update=version
+    if(action==='updateTests') args.update=checkedUpdates()
+    if(action==='compareTests'&&version==='mapped'){
+      const ids=(name:string)=>byId(name).querySelector('textarea')!.value.trim().split(/\s+/).filter(Boolean)
+      args.mapping={local:ids('localMapping'),server:ids('serverMapping')}
+    }
     if(pages) args.pages=pages
+    if(action==='restoreTests') args.restoreExamples=document.querySelector<HTMLInputElement>('#restoreExamples')?.checked
     if(action==='saveTests') args.sheet=testSheet
     if(unnamedDraft) args.draft.title='Новая задача'
-    if(action==='compareTests'||action==='pullTests'||action==='updateTests'||action==='reviewTest'||action==='pushTest'||action==='transfer'||action==='polygon'||action==='download'||action==='push'||action==='pushCommit'||action==='commit'||action==='package') notice('Связь с Polygon…')
+    if(action==='mapTests'||action==='compareTests'||action==='pullTests'||action==='updateTests'||action==='reviewTest'||action==='pushTest'||action==='transfer'||action==='polygon'||action==='download'||action==='push'||action==='pushCommit'||action==='commit'||action==='package') notice('Связь с Polygon…')
     const reply=await window.desk.run(action,args)
     notice('')
     if(!reply){
@@ -278,6 +283,7 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
       cloud(reply)
       return
     }
+    if(reply.kind==='testMapping'){showTestMapping(reply);return}
     if(reply.kind==='setComparison'){showSetComparison(reply);return}
     if(reply.kind==='testReview'){showTestReview(reply);return}
     if(reply.kind==='existing'||reply.kind==='committed'||reply.kind==='testSent'){
@@ -290,6 +296,10 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     if(reply.kind==='testAudit'){showTestAudit(reply);return}
     if(reply.kind==='testPair'){renderTestPair(reply.id,reply.pair);return}
     if(reply.kind==='tests'){
+      if(reply.restoredExamples){
+        base={...base,examples:reply.restoredExamples}
+        resetExamples(base)
+      }
       showTestPage(reply,action==='saveTests')
       if(action==='restoreTests') byId('sheetStatus').textContent='Набор восстановлен из истории.'
       return
@@ -352,6 +362,7 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
   } finally {
     pending=false
     controls.forEach(el=>el.removeAttribute('disabled'))
+    if(!byId('reviewUpdates').hidden) updateSelectionCount()
     update()
     schedule()
     if(!replaced&&input&&input.isConnected) {
@@ -378,10 +389,12 @@ byId('examples').onclick=()=>showExamples(true)
 byId('statement').onclick=()=>showExamples(false)
 byId('dismiss').onclick=()=>panel.close()
 byId('returnToComparison').onclick=()=>run('polygon')
+byId('updateTests').onclick=()=>run('updateTests')
 byId('pullTests').onclick=()=>run('pullTests')
 byId('pushTest').onclick=()=>run('pushTest')
 panel.oncancel=e=>{if(pending)e.preventDefault()}
 panel.onclose=()=>{
+  byId('reviewUpdates').onclick=byId('backToUpdates').onclick=null
   field('key').value=field('secret').value=field('pin').value=''
   details.replaceChildren()
   impact.replaceChildren()

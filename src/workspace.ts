@@ -1,4 +1,5 @@
-import {compareSet} from './testPull'
+import {compareSet,previewMapping,type MappingPlan,type RowMapping} from './testPull'
+import {selectedUpdates} from './testUpdate'
 import {TestHistory} from './testHistory'
 import fs = require('node:fs/promises')
 import {tmpdir} from 'node:os'
@@ -22,6 +23,8 @@ import {Polygon,syncStatus,pushBlock,pushChanges,commitWorkingCopy,sameRemote,ty
 import {languageDiff,resolveLanguages,languageChanges} from './languageSync'
 type Preview = {
   test?:Awaited<ReturnType<typeof reviewTest>>
+  mappingRevision?:string
+  mapping?:MappingPlan
   setRevision?:string
   updates?:import('./testUpdate').Update[]
   translations?:ReturnType<typeof languageDiff>
@@ -38,7 +41,9 @@ type Preview = {
 export type Request = {
   draft:Fields & LocalExamples
   version?:string
-  update?:string
+  restoreExamples?:boolean
+  mapping?:RowMapping
+  update?:string|string[]
   pages?:import('./testFiles').TestPages
   choices?:Choices
   selected?:Key[]
@@ -54,7 +59,7 @@ export class Workspace {
   private library=new Library(app.getPath('userData'))
   private vault=new Vault(app.getPath('userData'),safeStorage)
   private preview?:Preview
-  private restorePlan?:{root:string;id:string;revision:string}
+  private restorePlan?:{root:string;id:string;revision:string;examples:boolean}
   private testHistory(p:Project){return new TestHistory(app.getPath('userData'),p.root)}
   private async rememberTests(p:Project){
     try {await this.testHistory(p).checkpoint()}
@@ -228,32 +233,56 @@ export class Workspace {
     const base=await this.store.testBase(p.root)
     if(!base) throw Error('Общей версии тестов нет. Для сравнения нужен импорт полного пакета по ID.')
     ensureDisk(plan.disk,await openProject(p.root))
+    if(action==='mapTests'){
+      plan.setRevision=undefined
+      const {revision,...rows}=await previewMapping(api,p,remote,base)
+      plan.mappingRevision=revision
+      return {kind:'testMapping' as const,...rows}
+    }
     const previous=plan.setRevision
     const apply=action!=='compareTests'
+    if(!apply){
+      plan.setRevision=undefined
+      if(request.mapping&&!plan.mappingRevision) throw Error('Сначала откройте сопоставление тестов.')
+      plan.mapping=request.mapping?{rows:structuredClone(request.mapping),revision:plan.mappingRevision!}:undefined
+    }
     if(apply&&!previous) throw Error('Сначала сравните набор тестов.')
-    const change=action==='updateTests'?plan.updates?.find(c=>c.key===request.update):undefined
-    if(action==='updateTests'){
-      if(!change) throw Error('Выберите доступную правку после сравнения.')
+    const selected=action==='updateTests'?selectedUpdates(plan.updates??[],request.update):undefined
+    if(selected){
+      const summary=selected.length<=4?selected.map(c=>c.label+'\n'+c.detail).join('\n\n'):''
+      const detail=summary&&summary.length<=600&&summary.split('\n').length<=12
+        ?summary:'Выбрано правок: '+selected.length+'. Полный список показан в окне проверки.'
       const choice=dialog.showMessageBoxSync(this.win,{type:'question',message:'Изменить черновик Polygon?',
-        detail:remote.owner+'/'+remote.name+' · #'+remote.id+' · r'+remote.revision+'\n'+change.label+'\n'+change.detail+
+        detail:remote.owner+'/'+remote.name+' · #'+remote.id+' · r'+remote.revision+'\n'+detail+
           '\nОтвет .a и условие не отправляются. Ревизия не создаётся.',
-        buttons:['Отмена','Отправить правку'],cancelId:0,defaultId:0})
+        buttons:['Отмена','Отправить ('+selected.length+')'],cancelId:0,defaultId:0})
       if(choice!==1) return
     }
-    plan.setRevision=undefined
-    plan.updates=undefined
+    const invalidate=()=>{
+      plan.setRevision=undefined
+      plan.updates=undefined
+    }
+    // A rejected combination can be corrected until the first write starts.
+    if(!selected) invalidate()
     const {revision,...report}=await compareSet(api,p,remote,base,apply?{
-      revision:previous!,choices:change?undefined:request.choices??{},update:change?.key,history:this.testHistory(p),
+      revision:previous!,choices:selected?undefined:request.choices??{},update:selected?.map(c=>c.key),history:this.testHistory(p),
+      readBase:()=>this.store.testBase(p.root),beforePush:invalidate,
       bind:snapshot=>this.store.bindTests(p.root,identity,snapshot)
-    }:undefined)
-    if(apply){
+    }:undefined,plan.mapping)
+    if(apply&&!report.notice){
       this.preview=undefined
-      if(change) return {kind:'testSent' as const,message:change.label+' · правка проверена в черновике Polygon #'+remote.id+'. Для следующей правки сравните набор снова.'}
+      if(selected) return {kind:'testSent' as const,message:'В черновике Polygon #'+remote.id+' проверено правок: '+selected.length+'.'}
       return {kind:'testSent' as const,message:'Набор tests сохранён в папке. Проверьте примеры условия отдельно. В Polygon ничего не отправлено.'}
+    }
+    if(report.notice){
+      plan.remote=report.remote
+      plan.test=undefined
+      plan.reviewed=undefined
+      plan.sync=undefined
     }
     plan.setRevision=revision
     plan.updates=report.updates
-    return {kind:'setComparison' as const,remote,baseRevision:base.revision,...report}
+    return {kind:'setComparison' as const,...report}
   }
   private async testTransfer(request:Request,p:Project,send:boolean){
     const plan=this.current(request,p)
@@ -638,7 +667,7 @@ export class Workspace {
       this.restorePlan=undefined
       if(action==='testVersion'){
         const {id,revision,...diff}=await history.preview(request.version??'')
-        this.restorePlan={root:p.root,id,revision}
+        this.restorePlan={root:p.root,id,revision,examples:diff.exampleChanges}
         return {kind:'testVersion' as const,id,...diff}
       }
       if(action!=='restoreTests'){
@@ -646,7 +675,15 @@ export class Workspace {
         return {kind:'testHistory' as const,list:await history.list()}
       }
       if(!plan||plan.root!==p.root||plan.id!==request.version) throw Error('Сначала сравните снимок с файлами.')
-      await history.restore(plan.id,plan.revision)
+      const restore=request.restoreExamples===true
+      if(restore){
+        if(!plan.examples||examplesChanged(request.draft,p)) throw Error('Сначала сохраните примеры и сравните снимок заново.')
+        ensureDisk(p,await openProject(p.root))
+      }
+      await history.restore(plan.id,plan.revision,restore?async linked=>{
+        ensureDisk(p,await openProject(p.root))
+        this.project=await saveProject(p,{...p.data,...linked})
+      }:undefined)
       this.preview=undefined
     }
     if(action==='tests'||action==='saveTests'||action==='testPair'||action==='restoreTests'){
@@ -665,7 +702,7 @@ export class Workspace {
       let sheet:TestSheet|undefined
       try {sheet=await readTestSheet(p)}
       catch(e){view.warnings.push('Редактирование недоступно. '+(e as Error).message)}
-      return {kind:'tests' as const,...view,sheet}
+      return {kind:'tests' as const,...view,sheet,restoredExamples:action==='restoreTests'&&request.restoreExamples===true?this.project?.data.examples:undefined}
     }
     if(action==='export'){
       if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')
@@ -702,7 +739,7 @@ export class Workspace {
       case 'disk':case 'polygon':return this.compare(action,request,p)
       case 'reviewPull':case 'reviewPush':return this.review(request,p,action==='reviewPush')
       case 'commit':return this.commit(request,p)
-      case 'compareTests':case 'pullTests':case 'updateTests':return this.transferSet(request,p,action)
+      case 'mapTests':case 'compareTests':case 'pullTests':case 'updateTests':return this.transferSet(request,p,action)
       case 'reviewTest':case 'pushTest':return this.testTransfer(request,p,action==='pushTest')
       case 'accept':case 'push':case 'pushCommit':return this.apply(request,p,action)
       default:throw Error('Неизвестная операция.')

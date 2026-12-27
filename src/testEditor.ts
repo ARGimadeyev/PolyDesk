@@ -73,6 +73,10 @@ function checkPoints(points:string){
   if(typeof points!=='string'||(points!==''&&(!/^\d+(?:\.\d+)?$/.test(points)||!Number.isFinite(Number(points)))))
     throw Error('Баллы должны быть неотрицательным числом. Дробную часть отделите точкой.')
 }
+export function checkGroupPolicy(g:TestSheet['groups'][number]){
+  if(!['each-test','complete-group'].includes(g.pointsPolicy)||!['none','points','icpc','complete'].includes(g.feedbackPolicy))
+    throw Error('Проверьте правила группы «'+g.name+'».')
+}
 type XmlState=Pick<Snapshot,'set'|'tests'|'nodes'|'ids'|'groups'|'container'>
 function checkSheet(state:XmlState,sheet:TestSheet){
   checkIds(sheet.rows,new Set(state.ids))
@@ -82,8 +86,7 @@ function checkSheet(state:XmlState,sheet:TestSheet){
   for(const g of sheet.groups){
     if(!g.name.trim()||g.name!==g.name.trim()||/[\x00-\x1f\u0085\u2028\u2029]/.test(g.name))
       throw Error('Введите имя группы в одну строку без пробелов по краям.')
-    if(!['each-test','complete-group'].includes(g.pointsPolicy)||!['none','points','icpc','complete'].includes(g.feedbackPolicy))
-      throw Error('Проверьте правила группы «'+g.name+'».')
+    checkGroupPolicy(g)
     if(!Array.isArray(g.dependencies)) throw Error('Проверьте зависимости группы «'+g.name+'».')
     checkPoints(g.points)
   }
@@ -120,13 +123,16 @@ function attr(el:Element,key:string,value:string,implicit=''){
   if(value) el.setAttribute(key,value)
   else el.removeAttribute(key)
 }
-export function sheetXml(state:XmlState,sheet:TestSheet){
+export function sheetXml(state:XmlState,sheet:TestSheet,missing?:{
+  rows:(Element|undefined)[];groups:Map<string,Element>
+}){
   checkSheet(state,sheet)
   const {set,tests,nodes,ids}=state
   const doc=set.ownerDocument!
   const oldRows=new Map(ids.map((id,i)=>[id,tests[i]]))
-  const rows=sheet.rows.map(row=>{
-    const previous=oldRows.get(row.id)
+  const rows=sheet.rows.map((row,i)=>{
+    const original=!row.id&&missing?.rows[i]
+    const previous=oldRows.get(row.id)??(original?doc.importNode(original,true):undefined)
     const el=previous??doc.createElement('test')
     attr(el,'method',row.method,previous?'manual':'')
     attr(el,'cmd',row.cmd)
@@ -142,14 +148,15 @@ export function sheetXml(state:XmlState,sheet:TestSheet){
   const oldGroups=new Map(nodes.map(el=>[el.getAttribute('name')!,el]))
   const renamed=new Map(sheet.groups.filter(g=>g.id).map(g=>[g.id,g.name]))
   const groups=sheet.groups.map(g=>{
-    const el=oldGroups.get(g.id)??doc.createElement('group')
+    const original=!g.id&&missing?.groups.get(g.name)
+    const el=oldGroups.get(g.id)??(original?doc.importNode(original,true):doc.createElement('group'))
     attr(el,'name',g.name)
     attr(el,'points',g.points)
     attr(el,'points-policy',g.pointsPolicy,g.id?'each-test':'')
     attr(el,'feedback-policy',g.feedbackPolicy,g.id?'complete':'')
     if(g.dependencies.length||section(el,'dependencies')){
       const parent=ensure(el,'dependencies')
-      const existing=new Map(children(parent,'dependency').map(d=>[renamed.get(d.getAttribute('group')!),d]))
+      const existing=new Map(children(parent,'dependency').map(d=>[renamed.get(d.getAttribute('group')!)??d.getAttribute('group')!,d]))
       replaceList(parent,'dependency',g.dependencies.map(name=>{
         const link=existing.get(name)??doc.createElement('dependency')
         attr(link,'group',name)
