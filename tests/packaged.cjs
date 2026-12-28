@@ -47,7 +47,9 @@ async function smoke() {
       await open(second,'open',folder)
       assert.equal(await page.locator('#title').inputValue(),title)
       await command(page,'export')
-      await page.getByText(/Архив сохранён в/).waitFor()
+      const notice = page.locator('#alert span')
+      await notice.waitFor({timeout:15000})
+      assert.match(await notice.innerText(),/Архив сохранён в/)
       await open(second,'zip',path.join(tasks,'Общая папка.zip'))
       const imported = path.join(tasks,title)
       for (const file of ['tests/01','tests/01.a','tests/02','tests/02.a','tests/judging.xml','statement/resources/logo.png']) {

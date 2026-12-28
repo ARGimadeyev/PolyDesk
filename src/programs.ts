@@ -243,7 +243,7 @@ async function prepare(root:string,source:string,input:AddProgram){
   const replace=!!registered&&registered.file===file
   if(!localName(name)||!localPath(file)) conflicts.push('Недопустимое имя файла. Выберите другое имя.')
   if(registered&&!replace) conflicts.push('Путь ZIP уже связан с '+registered.file+'. Измените путь или сравните файлы для замены.')
-  if(current&&!conflicts.length){
+  if(current&&!current.missingFolder&&!conflicts.length){
     const conflict=await materialConflict(dir,file,replace)
     if(conflict) conflicts.push(conflict)
   }
@@ -268,9 +268,9 @@ async function prepare(root:string,source:string,input:AddProgram){
     }
   }
   if((current?.total??0)+after.size-(before?.size??0)>4*1024**3) conflicts.push('Материалы превышают 4 ГиБ.')
-  const revision=digest(JSON.stringify([root,source,input,current&&digest(current.raw),current&&digest(current.xml),before?.hash,after.hash]))
+  const revision=digest(JSON.stringify([root,source,input,current&&digest(current.raw),current&&digest(current.xml),current?.missingFolder,before?.hash,after.hash]))
   const plan={root,source,input,file,conflicts,before,after,revision}
-  return {plan,raw,xml,oldRaw:current?.raw,oldXml:current?.xml}
+  return {plan,raw,xml,missingFolder:current?.missingFolder,oldRaw:current?.raw,oldXml:current?.xml}
 }
 
 export async function planAddProgram(root:string,source:string,input:AddProgram){
@@ -285,5 +285,5 @@ export async function applyProgramPlan(plan:ProgramPlan,confirmReplacement=false
   if(before&&confirmReplacement!==true) throw Error('Сравните файлы и подтвердите замену.')
   if(before?.hash===next.plan.after.hash) return
   await installProgram({root:plan.root,file,source:plan.source,hash:next.plan.after.hash,replace:before?.hash,
-    raw:next.raw,xml:next.xml,oldRaw:next.oldRaw,oldXml:next.oldXml})
+    raw:next.raw,xml:next.xml,missingFolder:next.missingFolder,oldRaw:next.oldRaw,oldXml:next.oldXml})
 }

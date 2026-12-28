@@ -41,9 +41,9 @@ async function verify(path:string,hash:string){
 // Keep originals on the same filesystem. Never rename over a destination recreated by an IDE.
 type WritePlan={
   root:string;file:string;source:string;hash:string;replace?:string
-  raw:string;xml:string;oldRaw?:string;oldXml?:string
+  raw:string;xml:string;missingFolder?:boolean;oldRaw?:string;oldXml?:string
 }
-export async function installProgram({root,file,source,hash,replace,raw,xml,oldRaw,oldXml}:WritePlan){
+export async function installProgram({root,file,source,hash,replace,raw,xml,missingFolder,oldRaw,oldXml}:WritePlan){
   if(!localPath(file)) throw Error('Недопустимое имя файла.')
   const dir=join(root,'polygon'),materials=join(dir,'materials'),target=join(materials,file)
   const created=new CreatedFiles(),dirs:string[]=[]
@@ -80,6 +80,10 @@ export async function installProgram({root,file,source,hash,replace,raw,xml,oldR
         dirs.push(path)
       }
       await write(join(dir,'README.md'),guide)
+    } else if(missingFolder){
+      if(!(await fs.lstat(dir)).isDirectory()) throw Error('Нужна папка polygon без ссылок.')
+      await fs.mkdir(materials)
+      dirs.push(materials)
     }
     await checkDirs()
     await materialFolder(materials,file,dirs)

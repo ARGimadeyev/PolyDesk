@@ -58,7 +58,7 @@ jobs:
             arch: x64
           - os: macos-15-intel
             arch: x64
-          - os: macos-15
+          - os: macos-26
             arch: arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -140,6 +140,9 @@ jobs:
           node scripts/check-package.cjs "$app/Contents/Resources/app.asar"
           echo "POLYDESK_BINARY=$app/Contents/MacOS/PolyDesk" >> "$GITHUB_ENV"
 
+      - name: Check installed application and portable folder
+        if: runner.os != 'Linux'
+        run: node tests/packaged.cjs portable
       - uses: TeX-Live/setup-texlive-action@5ead3060cb9c2d6bf985c23b38a30669a13a3f3c # v3.4.2
         if: runner.os != 'Linux'
         with:
@@ -154,7 +157,6 @@ jobs:
             xvfb-run -a node tests/packaged.cjs portable
             xvfb-run -a node tests/preview.cjs
           else
-            node tests/packaged.cjs portable
             node tests/preview.cjs
           fi
           mkdir installers

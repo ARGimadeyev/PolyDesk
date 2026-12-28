@@ -21,7 +21,6 @@ async function test(){
       dialog.showOpenDialog=async()=>({canceled:false,filePaths:[paths.shift()]})
       dialog.showMessageBoxSync=()=>1
     },[file,out])
-    await button('tasks')
     await button('zip')
     await ready()
     assert.equal(await page.locator('#title').inputValue(),'Кириллица и ZIP')

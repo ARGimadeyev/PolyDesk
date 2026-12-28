@@ -16,7 +16,6 @@ async function run() {
     dialog.showMessageBoxSync = () => index
   },index)
   const button = async id => {
-    if(id==='open'&&!(await page.locator('#panel').isVisible())) await page.locator('#tasks').click()
     await command(page,id)
   }
   const field = id => page.locator('#'+id)

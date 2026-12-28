@@ -24,6 +24,7 @@ export const guide=[
   'Оставьте старые имена вроде 000001-main.cpp без изменений. Не удаляйте неизвестные поля.',
   'Разделяйте подпапки знаком /. Не используйте .., абсолютные пути и служебные имена ОС.',
   'Имена могут повторяться в разных подпапках. В одной папке учитывайте регистр и форму Unicode.',
+  'Если массив files пуст, папка materials/ может отсутствовать после переноса.',
   'В materials/ храните исходные байты, без ссылок. Не заменяйте чужие файлы.',
   'Например, для правки solutions/main.cpp найдите его path и измените только соответствующий file.',
   'В problem.xml сохранены назначения и типы файлов. Пути в XML относятся к ZIP, а не к этой папке.',
@@ -201,10 +202,15 @@ export async function readMaterials(root:string){
   const stat=await fs.lstat(dir).catch(e=>{if(e.code!=='ENOENT') throw e})
   if(!stat) return
   if(!stat.isDirectory()) throw invalid('Нужна папка polygon без ссылок.')
-  if(!(await fs.lstat(join(dir,'materials'))).isDirectory()) throw invalid('Нужна папка polygon/materials без ссылок.')
   const raw=await text(join(dir,'files.json'))
   const index:Index=lossless(raw)
   validate(index)
+  // Git and file-only archives omit empty directories.
+  const folder=await fs.lstat(join(dir,'materials')).catch((error:NodeJS.ErrnoException)=>{
+    if(error.code!=='ENOENT') throw error
+    return undefined
+  })
+  if(folder ? !folder.isDirectory() : index.files.length>0) throw invalid('Нужна папка polygon/materials без ссылок.')
   const xml=await text(join(dir,'problem.xml'))
   const manifest=parseManifest(xml)
   const paths=new Map<string,string>(),checked=new Set<string>()
@@ -220,7 +226,7 @@ export async function readMaterials(root:string){
     if(total>4*1024**3) throw invalid()
     paths.set(path,source)
   }
-  return {index,xml,manifest,paths,raw,total,guide:await text(join(dir,'README.md')).catch(e=>{if(e.code!=='ENOENT') throw e;return guide})}
+  return {index,xml,manifest,paths,raw,total,missingFolder:!folder,guide:await text(join(dir,'README.md')).catch(e=>{if(e.code!=='ENOENT') throw e;return guide})}
 }
 
 export async function installMaterials(root:string,plan?:TestPlan,source?:string){
