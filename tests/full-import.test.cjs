@@ -372,35 +372,53 @@ test('сверка видит потерю XML и правки неизвест�
 
 test('пакет API → IDE → копия → ZIP → папка: роли, исходники, шаблон и вложения не теряются',async t=>{
   const {download,file,root,folder}=await setup(t)
-  const {openProject}=require('../dist/project')
+  const {openProject,saveProject}=require('../dist/project')
+  const {readPrograms}=require('../dist/programs')
   const {exportArchive,readArchive}=require('../dist/archive')
   const xml='<problem revision="7" short-name="sum" custom="keep"><names><name language="russian" value="Сумма"/></names>'+
     '<judging><testset name="tests"><time-limit>2000</time-limit><memory-limit>134217728</memory-limit><tests><test method="manual"/></tests></testset></judging>'+
-    '<assets><checker type="testlib"><source path="files/check.cpp"/></checker><solutions><solution tag="main"><source path="solutions/main.cpp" type="cpp.g++17"/></solution></solutions></assets></problem>'
+    '<assets><checker type="testlib"><source path="files/check.cpp"/></checker><solutions><solution tag="main"><source path="solutions/main.cpp" type="cpp.g++17"/><extra id="keep"/></solution></solutions></assets></problem>'
   const bytes=Buffer.from([0,255,1,6,9,13,10])
   const inputs={'solutions/main.cpp':'// old','files/check.cpp':'// check\r\n','files/gen.cpp':'// gen',
     'files/statements.ftl':'% custom\r\n\\begin{document}','files/data/binary.dat':bytes,'tests/sub/02.in':bytes,
-    'statements/russian/problem-properties.json':JSON.stringify({custom:{part:2}})}
+    'statements/russian/problem-properties.json':'{"custom":{"part":2,"token":9007199254740993}}'}
   await makeArchive(file,xml,inputs)
   const before=await fs.readFile(file)
   await download()
   const directory=join(root,'polygon')
-  const index=JSON.parse(await fs.readFile(join(directory,'files.json')))
+  const json=join(directory,'files.json')
+  const raw=(await fs.readFile(json,'utf8')).replace('"files":','"local":9007199254740993,"files":')
+    .replace('"file":','"local-note":"keep","file":')
+  await fs.writeFile(json,raw)
+  const index=JSON.parse(raw)
   const target=(dir,path)=>join(dir,'polygon','materials',index.files.find(x=>x.path===path).file)
+  const catalog=await readPrograms(root)
+  assert.deepEqual(catalog.diagnostics,[])
+  assert.equal(catalog.programs.find(p=>p.tag==='main').file,index.files.find(f=>f.path==='solutions/main.cpp').file)
   inputs['solutions/main.cpp']='// changed in IDE\r\n'
   await fs.writeFile(target(root,'solutions/main.cpp'),inputs['solutions/main.cpp'])
   await fs.writeFile(join(directory,'materials','private.txt'),'unlisted')
   await fs.writeFile(join(root,'tests/01'),'updated')
+  const opened=await openProject(root)
+  await saveProject(opened,{...opened.data,title:'Правка условия'})
   const original=await openProject(root)
+  assert.equal(original.data.title,'Правка условия')
   const copy=await createProject(join(folder,'copy'),{...original.data,timeLimitMs:3000},original)
+  assert.deepEqual(await readPrograms(copy.root),catalog)
+  assert.equal(await fs.readFile(join(copy.root,'polygon/files.json'),'utf8'),raw)
   const dest=join(folder,'result.zip')
   await exportArchive(copy,dest)
   const next=await readArchive(dest)
   assert.equal(next.revision,null)
   assert.equal(next.data.timeLimitMs,3000)
   const restored=await createProject(join(folder,'restored'),next.data,undefined,next.tests)
-  const second=JSON.parse(await fs.readFile(join(restored.root,'polygon/files.json')))
-  assert.deepEqual(second.properties.russian.custom,{part:2})
+  const restoredJson=await fs.readFile(join(restored.root,'polygon/files.json'),'utf8')
+  const second=JSON.parse(restoredJson)
+  assert.equal(second.properties.russian.custom.part,2)
+  assert.match(restoredJson,/"token":\s*9007199254740993/)
+  const restoredCatalog=await readPrograms(restored.root)
+  assert.deepEqual(restoredCatalog.diagnostics,[])
+  assert.equal(restoredCatalog.programs.find(p=>p.role==='checker').path,'files/check.cpp')
   assert.deepEqual(second.files.map(x=>x.path).sort(),Object.keys(inputs).filter(x=>!x.endsWith('.json')).sort())
   for(const [path,value] of Object.entries(inputs)){
     if(path.endsWith('.json')) continue
@@ -412,6 +430,10 @@ test('пакет API → IDE → копия → ZIP → папка: роли, и
   assert.match(manifest,/custom="keep"/)
   assert.match(manifest,/solution tag="main".*path="solutions\/main.cpp" type="cpp.g\+\+17"/)
   assert.match(manifest,/checker type="testlib"/)
+  assert.match(manifest,/<extra id="keep"\/>/)
+  assert.match(manifest,/<judging\/>/)
+  assert.match(await fs.readFile(join(restored.root,'tests/judging.xml'),'utf8'),/<time-limit>3000<\/time-limit>/)
+  assert.equal(await fs.readFile(json,'utf8'),raw)
   assert.deepEqual(await fs.readFile(file),before)
 })
 

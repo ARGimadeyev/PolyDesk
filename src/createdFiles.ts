@@ -5,6 +5,27 @@ export function fileStamp(s:BigIntStats){
   return [s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join('/')
 }
 
+// Verify the opened file before reading any bytes, even if the name was replaced after lstat.
+export async function readCheckedFile(path:string,limit:number,sizeError:string){
+  const before=await fs.lstat(path,{bigint:true})
+  if(!before.isFile()) throw Error('Нужен обычный файл без ссылок: '+path)
+  if(before.size>limit) throw Error(sizeError)
+  const expected=fileStamp(before)
+  const changed=()=>Error('Файл изменился во время чтения: '+path)
+  const handle=await fs.open(path,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK)
+  try {
+    if(fileStamp(await handle.stat({bigint:true}))!==expected) throw changed()
+    const bytes=Buffer.alloc(Number(before.size))
+    for(let offset=0;offset<bytes.length;){
+      const {bytesRead}=await handle.read(bytes,offset,bytes.length-offset,offset)
+      if(!bytesRead) throw changed()
+      offset+=bytesRead
+    }
+    if(fileStamp(await fs.lstat(path,{bigint:true}))!==expected) throw changed()
+    return bytes
+  } finally {await handle.close()}
+}
+
 // Roll back only our own unchanged files, not a teacher's replacements.
 export class CreatedFiles {
   private files=new Map<string,string>()

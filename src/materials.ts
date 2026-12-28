@@ -2,13 +2,13 @@ import {lossless} from './lossless'
 import fs = require('node:fs/promises')
 import {join} from 'node:path'
 import {DOMParser,XMLSerializer} from '@xmldom/xmldom'
-import {CreatedFiles} from './createdFiles'
+import {CreatedFiles,readCheckedFile} from './createdFiles'
 import {extractFiles,type EntryInfo,type Target} from './zipEntries'
 import {imageName} from './resources'
 import {parseJudging,testFile,type TestPlan} from './testFiles'
 
-type Item={path:string;file:string}
-type Index={files:Item[];properties:Record<string,object>;images:string[]}
+export type MaterialFile={path:string;file:string}
+type Index={files:MaterialFile[];properties:Record<string,object>;images:string[]}
 export type MaterialPlan={index:Index;xml:string;entries:Map<string,EntryInfo>}
 export const sections=/^(?:problem\.xml|statements\/[a-z][a-z0-9_-]*\/problem-properties\.json|statement-sections\/[a-z][a-z0-9_-]*\/(?:(?:name|legend|input|output|notes|scoring|interaction|tutorial)\.tex|example\.\d+(?:\.a)?))$/
 export function resourceName(path:string){
@@ -26,10 +26,13 @@ const guide=[
   'Не запускайте незнакомые программы. Не добавляйте ссылки и посторонние файлы в список экспорта.',''
 ].join('\n')
 const limit=16*1024**2
-function invalid(){return Error('Проверьте список материалов polygon/files.json и имена файлов.')}
+function invalid(reason=''){return Error('Проверьте список материалов polygon/files.json и имена файлов.'+(reason?' '+reason:''))}
+export function safeMaterialPath(path:string){
+  return typeof path==='string'&&path.length<=1024&&!path.split('/').some(part=>!part||/[. ]$|[\\:\x00-\x1f"*?<>|]/.test(part)||
+    /^(?:con|nul|prn|aux|com\d|lpt\d)(?:\.|$)/i.test(part)||/^\.(?:git|vscode|idea|hg|svn)$/i.test(part))
+}
 function checkPath(path:string){
-  if(typeof path!=='string'||path.length>1024||path.split('/').some(part=>!part||/[. ]$|[\\:\x00-\x1f"*?<>|]/.test(part)||
-    /^(?:con|nul|prn|aux|com\d|lpt\d)(?:\.|$)/i.test(part)||/^\.(?:git|vscode|idea|hg|svn)$/i.test(part))) throw invalid()
+  if(!safeMaterialPath(path)) throw invalid('Опасный или неверный путь '+JSON.stringify(typeof path==='string'?path.slice(0,1024):null))
 }
 export function addMaterial(entries:Map<string,EntryInfo>,path:string,info:EntryInfo){
   checkPath(path)
@@ -51,13 +54,17 @@ function validate(index:Index){
     if(!resourceName(path)||paths.has(path)) throw invalid()
     paths.add(path)
   }
-  for(const item of index.files){
-    if(!item||typeof item.file!=='string'||!/^\d{6}-[a-zA-Z0-9._-]{1,100}$/.test(item.file)) throw invalid()
+  for(const [i,item] of index.files.entries()){
+    if(!item||typeof item.file!=='string') throw invalid('Нужно имя file в files['+i+'].')
     const {path,file}=item
+    if(!path||typeof path!=='string') throw invalid('Нужен path для '+file.slice(0,107))
     checkPath(path)
     checkPath(file)
-    if(names.has(file.toLowerCase())||paths.has(path)||sections.test(path)||resourceName(path)||rendered.test(path)||
-       (path.startsWith('tests/')&&testFile.test(path.slice(6)))) throw invalid()
+    if(!/^\d{6}-[a-zA-Z0-9._-]{1,100}$/.test(file)) throw invalid('Недопустимое имя file для '+path+': '+file)
+    if(names.has(file.toLowerCase())) throw invalid('Неоднозначное имя материала '+file+' для '+path)
+    if(paths.has(path)) throw invalid('Неоднозначный путь '+path)
+    if(sections.test(path)||resourceName(path)||rendered.test(path)||
+       (path.startsWith('tests/')&&testFile.test(path.slice(6)))) throw invalid('Путь занят разделом задачи: '+path)
     paths.add(path)
     names.add(file.toLowerCase())
   }
@@ -83,34 +90,39 @@ export function exportManifest(xml:string|undefined,primary:string,judging:strin
   }
   return new XMLSerializer().serializeToString(root)
 }
-async function ordinary(path:string,max=limit){
+async function ordinary(path:string,max:number){
   const stat=await fs.lstat(path)
   if(!stat.isFile()||stat.size>max) throw Error('Нужен обычный файл допустимого размера: '+path)
   return stat.size
 }
 async function text(path:string){
-  await ordinary(path)
-  return new TextDecoder('utf-8',{fatal:true}).decode(await fs.readFile(path))
+  const bytes=await readCheckedFile(path,limit,'Превышен допустимый размер файла: '+path)
+  return new TextDecoder('utf-8',{fatal:true}).decode(bytes)
 }
 export async function readMaterials(root:string){
   const dir=join(root,'polygon')
   const stat=await fs.lstat(dir).catch(e=>{if(e.code!=='ENOENT') throw e})
   if(!stat) return
-  if(!stat.isDirectory()||!(await fs.lstat(join(dir,'materials'))).isDirectory()) throw invalid()
+  if(!stat.isDirectory()) throw invalid('Нужна папка polygon без ссылок.')
+  if(!(await fs.lstat(join(dir,'materials'))).isDirectory()) throw invalid('Нужна папка polygon/materials без ссылок.')
   const raw=await text(join(dir,'files.json'))
   const index:Index=lossless(raw)
   validate(index)
   const xml=await text(join(dir,'problem.xml'))
-  parseManifest(xml)
+  const manifest=parseManifest(xml)
   const paths=new Map<string,string>()
   let total=0
   for(const {file,path} of index.files){
     const source=join(dir,'materials',file)
-    total+=await ordinary(source,path==='files/statements.ftl'?limit:512*1024**2)
+    try {
+      total+=await ordinary(source,path==='files/statements.ftl'?limit:512*1024**2)
+    } catch(e){
+      throw Error('Материал '+path+' → polygon/materials/'+file+': '+(e instanceof Error?e.message:String(e)),{cause:e})
+    }
     if(total>4*1024**3) throw invalid()
     paths.set(path,source)
   }
-  return {index,xml,paths,raw,guide:await text(join(dir,'README.md')).catch(e=>{if(e.code!=='ENOENT') throw e;return guide})}
+  return {index,xml,manifest,paths,raw,guide:await text(join(dir,'README.md')).catch(e=>{if(e.code!=='ENOENT') throw e;return guide})}
 }
 
 export async function installMaterials(root:string,plan?:TestPlan,source?:string){

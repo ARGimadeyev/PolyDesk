@@ -2,7 +2,7 @@ import fs = require('node:fs/promises')
 import {join} from 'node:path'
 import {createHash} from 'node:crypto'
 import {tmpdir} from 'node:os'
-import {CreatedFiles} from './createdFiles'
+import {CreatedFiles,readCheckedFile} from './createdFiles'
 import {extractFiles,type EntryInfo,type Target} from './zipEntries'
 import type {MaterialPlan} from './materials'
 import {DOMParser,XMLSerializer,type Element} from '@xmldom/xmldom'
@@ -94,8 +94,8 @@ async function readPair(root:string,id:string,requested:TestPages={input:0,answe
 
 export async function readJudging(root:string){
   const file=join(root,'tests/judging.xml')
-  if((await fs.stat(file)).size>16*1024**2) throw Error('Проверьте размер judging.xml.')
-  const xml=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await fs.readFile(file))
+  const bytes=await readCheckedFile(file,16*1024**2,'Проверьте размер judging.xml.')
+  const xml=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes)
   if(/<!DOCTYPE|<!ENTITY/i.test(xml)) throw Error('Проверьте judging.xml.')
   return {node:parseJudging(xml),xml}
 }
