@@ -1,3 +1,4 @@
+import type {ChooseName} from './materials'
 import {restoreTheme,theme} from './theme'
 import {app, BrowserWindow, dialog, ipcMain, Menu} from 'electron'
 import {join} from 'node:path'
@@ -26,6 +27,22 @@ function canDiscard() {
 function trusted(e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
   return e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame && e.senderFrame.url === url
 }
+// The ZIP reader can ask for a local basename while the project command is busy.
+const chooseName:ChooseName=conflict=>new Promise(resolve=>{
+  const sender=win.webContents
+  function finish(name?:string){
+    ipcMain.off('archive-name',reply)
+    sender.off('render-process-gone',cancel)
+    resolve(name)
+  }
+  function cancel(){finish()}
+  function reply(e:Electron.IpcMainEvent,name:unknown){
+    if(trusted(e)) finish(typeof name==='string'?name:undefined)
+  }
+  ipcMain.on('archive-name',reply)
+  sender.once('render-process-gone',cancel)
+  sender.send('archive-name',conflict)
+})
 ipcMain.handle('appearance',(e,value:unknown)=>{
   if(!trusted(e)) throw Error('Недоступно.')
   return theme(value)
@@ -71,7 +88,7 @@ function createWindow() {
     icon, backgroundColor:'#ffffff', show:false,
     webPreferences:{preload:join(__dirname,'preload.js'), sandbox:true, contextIsolation:true, nodeIntegration:false}
   })
-  workspace=new Workspace(win,canDiscard)
+  workspace=new Workspace(win,canDiscard,chooseName)
   win.webContents.setWindowOpenHandler(() => ({action:'deny'}))
   win.webContents.on('will-navigate', e => e.preventDefault())
   win.webContents.on('before-input-event', (e, key) => {

@@ -24,6 +24,7 @@ function navigationState(){
   field('save').classList.toggle('primary',!field('save').disabled)
   byId('serverStatus').textContent=!linked()?'Сначала сохраните задачу':serverMessage||'Сервер не проверен'
   for(const [id,dirty,local] of [
+    ['files',false,false],
     ['statement',changed,localInfo?.diskChanged||localInfo?.statement||externalStatement],
     ['tests',testsDirty||examplesEdited(),externalTests||!!localInfo?.tests?.count||!!localInfo?.testError]
   ] as const){
@@ -105,6 +106,7 @@ async function checkLocal(onFocus=false){
       return
     }
     showLocal(info)
+    if(refresh&&!byId('filePage').hidden) await refreshFiles()
   } catch(e){
     if(current()){
       focusPending=false

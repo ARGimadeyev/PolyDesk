@@ -13,7 +13,7 @@
 | Папка, история, внешняя правка | openProject, saveProject → model, project, projectStatus, versions | project.test, sync.test | next.test, navigation, workflow | [Версии](#три-разных-механизма-версий) |
 | Каталог и ключ | tasks, remember → library, vault | next.test | library | [Профиль](#какие-данные-где-хранятся) |
 | ZIP, импорт по ID | zip, download → archive, packages, materials, zipEntries, testFiles, testPull, testSamples | test-files.test, next.test | full-import.test, library | [Архив](#где-искать-реализацию) |
-| Каталог программ ZIP | readPrograms → materials, testFiles, testGroups | programs.test | full-import.test, library | [Ядро](#граница-ядра) |
+| Файлы и программы | filePage → Workspace → programs, programWrite, materials, testFiles, testGroups | programs.test | full-import.test, files, library | [Ядро](#граница-ядра) |
 | Пары, XML и группы | groups → saveTests → testEditor, testGroups, project | test-editor.test, test-files.test | full-import.test, workflow | [Таблица](#что-нужно-для-первой-пробы) |
 | Сверка и восстановление | checkTests, restoreTests → testAudit, testHistory, versions | full-import.test | workflow | [История](#совместимость-с-внешними-инструментами) |
 | Pull, выборочный Push | comparison → transferSet → testPull, testUpdate, testGeneration | full-import.test | sync.test, library | [Выбор и конфликт](#запись-в-polygon) |
@@ -111,9 +111,12 @@ Workspace передаёт системный путь Documents в [Library.ens
 
 [navigation.ts](../src/navigation.ts) вызывает `desk.status` при возврате фокуса и после операций. Через проверенный IPC запрос попадает в [projectStatus.ts](../src/projectStatus.ts). Ядро сопоставляет открытую задачу с диском, условие и тесты с их локальными базами. Сводка тестов переиспользуется по пути, ревизии таблицы с атрибутами файлов, базе и примерам. Эта сводка служит для отображения. Перед записью байты проверяются заново. При смене задачи и сохранении запоздалый результат отбрасывается. [Регрессии Electron](../tests/navigation.cjs).
 
+В [разделе «Файлы»](../src/filePage.ts) окно получает имя из системного диалога и указывает назначение, путь ZIP и имя на диске. Workspace хранит путь выбранного исходника и последнюю версию плана для текущей задачи. При возврате фокуса перечитывает каталог и выбранный файл. Для ZIP и готовых пакетов из API диалог разрешает коллизии через отдельный ответ IPC `archive-name` во время импорта. [Сценарий Electron](../tests/files.cjs).
+
 **Что уже работает в Node.js без Electron**
 
 - [programs.ts](../src/programs.ts) читает каталог через `readPrograms(root)`. `files` содержит пары `path` и `file` из проверенного индекса. В `programs` доступны назначения, типы и теги, в `resources` — объявленные зависимости с этапами, назначениями, маской типа и местом размещения. В `commands` сохраняются набор, номер теста с единицы и исходный `cmd`. Только однозначная команда получает путь генератора. Ошибки ссылок попадают в `diagnostics`, повреждение индекса или недоступность файла прерывает чтение. [Проверки каталога](../tests/programs.test.cjs).
+- `previewProgram` читает первые 64 КиБ по пути из индекса. `planAddProgram` проверяет имена, диск, назначения, индекс и XML без записи. `applyProgramPlan` повторяет проверку, сверяет хеши и требует подтверждения замены. [programWrite.ts](../src/programWrite.ts) переносит байты потоком, создаёт файлы исключительно на свободных путях и при ошибке восстанавливает прежние версии. [materials.ts](../src/materials.ts) проверяет имена для всех способов импорта. Без диалога `MaterialConflicts.conflicts` перечисляет конфликты ZIP.
 - `project.ts` открывает и сохраняет модель с разделами TeX, ресурсами, материалами и тестами. `archive.ts` связывает её с ZIP и XML. `packages.ts` выбирает и проверяет пакет. При импорте по ID Workspace динамически загружает packages, а для готового ZIP также archive.
 - `polygon.ts` отвечает за API, `syncStatus` и `syncActions` определяют состояние и доступные действия. В `versions.ts` находятся diff, merge с ручным вводом текста и файловый Storage с переданным путём. Выбор переводов обрабатывает `incomingLanguages` в `languageSync.ts`. `testAudit.ts` использует таблицу, XML и хеши. `testPull.ts` объединяет чтение сервера, сверку, применение, историю и правку через `testUpdate.ts`, переиспользует проверку владельца из `testPush.ts`. Добавлением теста управляет `testPush.ts`.
 
@@ -135,7 +138,7 @@ Workspace передаёт системный путь Documents в [Library.ens
 
 - `npm run test:only -- test-editor.test test-files.test full-import.test insert` — пример выборки по индексу. Можно передать одно имя. `languages` и `languages.test` различаются.
 - `npm test` — Node и диалог сохранения в VM. [full-import.test.cjs](../tests/full-import.test.cjs) подменяет Electron и API при проверке Workspace, требует установленного модуля Electron. Для ядра оставлять независимые тесты.
-- `npm run test:ui` — восемь сценариев Electron в графической сессии, [изолированные профили](../tests/launch.cjs), подмена Polygon. [archive.cjs](../tests/archive.cjs) готовит тестовые ZIP.
+- `npm run test:ui` — девять сценариев Electron в графической сессии, [изолированные профили](../tests/launch.cjs), подмена Polygon. [archive.cjs](../tests/archive.cjs) готовит тестовые ZIP.
 - `npm run test:all` — оба набора выше на одной сборке. Нужен локальный TeX. Решения из задач не запускаются. Реальный Polygon проверяют отдельно по [правилам](../AGENTS.md).
 - Для [сверки PDF](pdf.md#сверка) задайте `POLYDESK_ZIP` с путём к разрешённому локальному пакету и `POLYDESK_COMPARE=1`. Для замеров запуска — `npm run bench`.
 

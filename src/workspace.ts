@@ -1,3 +1,6 @@
+import {pathToFileURL} from 'node:url'
+import {planAddProgram,applyProgramPlan,programPage,type AddProgram,type ProgramPlan} from './programs'
+import type {ChooseName} from './materials'
 import {projectStatus,sameDisk,type TestSummary} from './projectStatus'
 import {compareSet,importWorkingSet,previewMapping,type MappingPlan,type RowMapping} from './testPull'
 import {selectedUpdates} from './testUpdate'
@@ -42,6 +45,9 @@ type Preview = {
 export type Request = {
   draft:Fields & LocalExamples
   version?:string
+  program?:AddProgram
+  confirmReplacement?:boolean
+  programStamp?:string
   currentTest?:string
   restoreExamples?:boolean
   mapping?:RowMapping
@@ -73,7 +79,45 @@ export class Workspace {
   private warning=''
   private image?:Awaited<ReturnType<typeof readImage>>
 
-  constructor(private win:BrowserWindow,private canDiscard:()=>boolean) {}
+  private adding?:{project:Project;source:string;plan?:ProgramPlan}
+  constructor(private win:BrowserWindow,private canDiscard:()=>boolean,private chooseName?:ChooseName) {}
+
+  private async fileAction(p:Project,action:string,request:Request){
+    if(action==='addProgram'){
+      this.adding=undefined
+      const picked=await dialog.showOpenDialog(this.win,{title:'Исходник или зависимость',properties:['openFile']})
+      if(picked.canceled) return
+      const source=picked.filePaths[0]
+      this.adding={project:p,source}
+      return {kind:'programPicked' as const,file:basename(source)}
+    }
+    let path=request.version
+    if(action==='planProgram'||action==='applyProgram'){
+      const adding=this.adding
+      if(adding?.project!==p) throw Error('Выберите исходник заново.')
+      const plan=adding.plan
+      adding.plan=undefined
+      if(action==='planProgram'){
+        if(!request.program) throw Error('Укажите параметры файла.')
+        adding.plan=await planAddProgram(p.root,adding.source,request.program)
+        const {before,after,conflicts,revision}=adding.plan
+        return {kind:'programPlan' as const,before,after,conflicts,revision}
+      }
+      if(!plan||plan.revision!==request.version) throw Error('Сначала сравните файлы.')
+      await applyProgramPlan(plan,request.confirmReplacement)
+      this.adding=undefined
+      path=plan.input.path
+    }
+    const page=await programPage(p.root,path)
+    if(action==='openProgram'){
+      const {view}=page
+      if(!view||!path||view.stamp!==request.programStamp) throw Error('Файл изменился. Обновите просмотр.')
+      // Never pass a source or executable to the default OS file association.
+      await shell.openExternal('vscode://file'+pathToFileURL(view.physical).pathname)
+      return
+    }
+    return {kind:'files' as const,...page}
+  }
 
   private testSummary?:TestSummary
   async status(){
@@ -141,7 +185,7 @@ export class Workspace {
       filters:[{name:'ZIP',extensions:['zip']}]})
     if(selected.canceled || !this.canDiscard()) return
     const {readArchive}=await import('./archive.js')
-    const {data,revision,pdf,tests,resources,skipped}=await readArchive(selected.filePaths[0])
+    const {data,revision,pdf,tests,resources,skipped}=await readArchive(selected.filePaths[0],this.chooseName)
     const folder=await this.library.ensureFolder(app.getPath('documents'))
     const choice=dialog.showMessageBoxSync(this.win,{type:'question',message:data.title,
       detail:'Ревизия '+(revision??'—')+' · Примеров: '+data.examples.length+
@@ -509,7 +553,7 @@ export class Workspace {
       if(current){
         const count=await api.downloadPackage(plan,file)
         const {readArchive}=await import('./archive.js')
-        const archive=await readArchive(file)
+        const archive=await readArchive(file,this.chooseName)
         if(archive.revision!==remote.revision) throw Error('Ревизия архива не совпадает с задачей.')
         tests=archive.tests
         examples=archive.data.examples
@@ -690,6 +734,10 @@ export class Workspace {
       this.project=await openProject(p.root)
       this.preview=undefined
       return this.state()
+    }
+    if(['files','addProgram','planProgram','applyProgram','openProgram'].includes(action)){
+      if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')
+      return this.fileAction(p,action,request)
     }
     if(action==='checkTests'){
       if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')

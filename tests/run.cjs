@@ -6,7 +6,7 @@ const node = [
   'test-push.test', 'languages.test', 'project.test', 'sync.test', 'next.test',
   'pdf.test', 'save-dialog',
 ]
-const ui = ['window', 'navigation', 'workflow', 'preview', 'library', 'languages', 'insert', 'polygon-images']
+const ui = ['window', 'files', 'navigation', 'workflow', 'preview', 'library', 'languages', 'insert', 'polygon-images']
 const all = [...node, ...ui]
 const [mode, ...names] = process.argv.slice(2)
 const selected = new Map([['node', node], ['ui', ui], ['all', all], ['only', names]]).get(mode)

@@ -340,3 +340,22 @@ footer .spacer { display:none }
 .resolution button[aria-pressed=true] { border-color:var(--accent); color:var(--accent); background:var(--tint) }
 .resolution small { order:1; margin-left:auto }
 #impact article { margin:14px 0 }
+
+#filePage { gap:14px; overflow:auto }
+#filePage .sheetTop { padding-bottom:12px }
+#filePage .primary { color:white; background:linear-gradient(var(--primary),var(--deep)) }
+#filePage small,#programInfo dt { color:var(--muted); font-size:13px }
+#programStatus:empty,#programWarnings:empty,#programError:empty { display:none }
+#programWarnings,#programError { color:var(--warning); overflow-wrap:anywhere; flex:none }
+#programDetails { display:flex; flex-direction:column; gap:10px; min-height:0; flex:1 }
+#programList { flex:1; min-width:140px; width:0 }
+#programList,#programDialog select,#programDialog input,#archiveName { background:var(--surface); color:var(--ink); font:inherit; border:1px solid var(--border); border-radius:7px; padding:7px 10px; text-align:left }
+#programInfo { display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px 18px; margin:4px 0; overflow-wrap:anywhere; font-size:14px }
+#programInfo dd { margin:0; max-height:16vh; overflow:auto }
+#programPath { font:13px/1.6 var(--mono); user-select:text }
+#programText { min-height:130px; flex:1; overflow:auto; font:14px/1.6 var(--mono); margin:0 }
+#programDialog,#archiveDialog { width:min(530px,94vw); overflow:auto; overflow-wrap:anywhere }
+#programDialog h2,#archiveDialog h2 { margin:0 }
+#programDialog :is(input,select),#archiveName { width:65%; min-width:0 }
+#programCompare pre { max-height:20vh; overflow:auto }
+#programCompare strong { white-space:normal }

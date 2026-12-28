@@ -12,6 +12,8 @@ function clearTestPage(){
   byId('testPage').replaceChildren()
 }
 function openTestPage(){
+  byId('filePage').hidden=true
+  byId('files').classList.remove('selected')
   byId('testPage').hidden=false
   byId('statementPage').hidden=true
   for(const key of ['statement','examples','tests']) byId(key).classList.toggle('selected',key==='tests')

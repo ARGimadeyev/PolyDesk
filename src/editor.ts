@@ -8,6 +8,7 @@ interface Window {
   desk:{
     run(action:string,request:RequestData):Promise<Reply|{kind:'error';error:string}|undefined>
     preview(data:EditorProblem):Promise<string|undefined>
+    onArchiveName(choose:import('./materials').ChooseName):void
     status():Promise<LocalStatus|{error:string}>
     theme(value?:string):Promise<Theme>
     dirty(value:string):void
@@ -62,6 +63,7 @@ function update() {
   field('save').disabled=readOnly||pending||(!testsDirty&&!changed&&!bundled)
   field('copy').disabled=testsDirty||readOnly||pending||(!folderName&&!changed)
   for(const id of ['history','disk','polygon','tests']) field(id).disabled=pending||!linked()
+  field('files').disabled=pending||testsDirty||!linked()
   field('export').disabled=testsDirty||pending||!linked()||changed
   field('polygon').disabled=pending||!linked()||primary()!=='russian'
   if(testsDirty) for(const id of ['tasks','cloud','new','sample','drafts','history','disk','polygon']) field(id).disabled=true
@@ -84,6 +86,8 @@ function selectTab(key:Section) {
 }
 function showExamples(show:boolean) {
   if(pending&&!byId('testPage').hidden&&testsDirty) return
+  byId('filePage').hidden=true
+  byId('files').classList.remove('selected')
   byId('testPage').hidden=true
   byId('statementPage').hidden=false
   byId('tests').classList.remove('selected')
@@ -284,6 +288,10 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
       const ids=(name:string)=>byId(name).querySelector('textarea')!.value.trim().split(/\s+/).filter(Boolean)
       args.mapping={local:ids('localMapping'),server:ids('serverMapping')}
     }
+    if(action==='planProgram') args.program=programInput()
+    if(action==='applyProgram') args.confirmReplacement=replacingProgram
+    if(action==='openProgram') args.programStamp=programStamp
+    if(action==='files') byId('filePage').setAttribute('aria-busy','true')
     if(pages) args.pages=pages
     if(action==='restoreTests') args.restoreExamples=document.querySelector<HTMLInputElement>('#restoreExamples')?.checked
     if(action==='saveTests') args.sheet=testSheet
@@ -299,6 +307,9 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     if(reply.kind==='error') throw Error(reply.error)
     if(action==='polygon'||action==='download'||action==='package')
       field('key').value=field('secret').value=''
+    if(reply.kind==='programPicked'){showProgramDialog(reply.file);return}
+    if(reply.kind==='programPlan'){showProgramPlan(reply);return}
+    if(reply.kind==='files'){showFilePage(reply,action);return}
     if(reply.kind==='access'){
       if(action==='cloud'||action==='transfer') field('problemId').value=version==='another'?'':reply.id??''
       if(action==='forget') field('pin').value=''
@@ -368,6 +379,7 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     if(reply.kind!=='state') return
     if(panel.open) panel.close()
     const refreshed=action==='refresh'
+    const keepFiles=refreshed&&!byId('filePage').hidden
     const keepTests=refreshed&&!byId('testPage').hidden
     const keepExamples=refreshed&&!byId('samples').hidden
     if(!refreshed&&action!=='save') resetStatus()
@@ -389,11 +401,12 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     memoryField.value=String(visible.memoryLimitMb??'')
     texts=structuredClone(visible)
     if(!writable&&!refreshed) visibleNotes.clear()
-    if(!keepTests&&(!writable||action==='copy'&&!byId('testPage').hidden)){clearTestPage();showExamples(false)}
+    if(!keepTests&&!keepFiles&&(!writable||action==='copy'&&(!byId('testPage').hidden||!byId('filePage').hidden))){clearTestPage();showExamples(false)}
     if(writable) exampleRows.forEach((row,i)=>{row.source=i;row.extra=undefined})
     else resetExamples(visible)
     switchLanguage(writable||refreshed?lang:primary(),writable||refreshed?active:'legend')
     if(keepExamples) showExamples(true)
+    if(keepFiles) queueMicrotask(()=>void refreshFiles())
     if(keepTests) queueMicrotask(()=>void run('tests','refresh'))
     notice(reply.warning)
   } catch(e) {
@@ -403,7 +416,11 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     if(writable) {
       autoFailed=true
       saveFailure=reason
-    } else notice(reason)
+    } else if(action==='applyProgram'||action==='planProgram') programFailure(reason)
+    else {
+      if(action==='files'&&!byId('filePage').hidden) byId('programDetails').hidden=true
+      notice(reason)
+    }
   } finally {
     pending=false
     controls.forEach(el=>el.removeAttribute('disabled'))
@@ -414,6 +431,9 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
       input.focus()
       if(from!=null&&to!=null) input.setSelectionRange(from,to)
     }
+    if(action==='files') byId('filePage').removeAttribute('aria-busy')
+    if(action==='files'&&previous===byId('programList')) field('programList').focus()
+    if(action==='addProgram'||action==='planProgram'||action==='applyProgram') focusProgram(action)
     if(replaced&&action==='new') titleField.focus()
     if(saveFailure) showSaveError(saveFailure)
     if(!saveFailure&&(focusPending||['refresh','save','copy','accept','open','task','download','zip','push','pushCommit','commit','pullTests','updateTests','saveTests','restoreTests','pushTest','tests'].includes(action))) void checkLocal()
@@ -450,7 +470,7 @@ panel.onclose=()=>{
 }
 message.querySelector('button')!.onclick=()=>{message.hidden=true}
 document.addEventListener('input',e=>{
-  if(panel.open||byId('testPage').contains(e.target as Node)) return
+  if(panel.open||byId('filePage').contains(e.target as Node)||byId('testPage').contains(e.target as Node)) return
   if((e.target as HTMLInputElement).name==='theme') return
   if(e.target===byId('language')||document.querySelector('.compact[open]')) return
   if(e.target===titleField) languageText().title=titleField.value

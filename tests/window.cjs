@@ -85,7 +85,7 @@ async function run() {
     assert.equal(await field('text').inputValue(),'IDE')
     await fs.writeFile(path.join(target,'problem.json'),'{')
     await button('open')
-    await page.getByText(/Ошибка JSON/).waitFor()
+    await field('problemError').filter({hasText:/Ошибка JSON/}).waitFor()
     assert.equal(await field('title').inputValue(),'Правка')
     await fs.writeFile(path.join(target,'problem.json'),JSON.stringify({
       ...JSON.parse(await fs.readFile(path.join(sample,'problem.json'))),formatVersion:2

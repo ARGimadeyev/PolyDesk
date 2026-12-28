@@ -58,7 +58,7 @@ async function test(){
     assert.equal(await text.inputValue(),'Текст 123')
     assert.deepEqual(await fs.readFile(path.join(dir,'polygon-123/polygon-123-r7.zip')),await fs.readFile(file))
     assert.equal(await fs.readFile(path.join(dir,'polygon-123/tests/01.a'),'utf8'),'3\n')
-    assert.equal(await fs.readFile(path.join(dir,'polygon-123/polygon/materials/000001-main.cpp'),'utf8'),'// source')
+    assert.equal(await fs.readFile(path.join(dir,'polygon-123/polygon/materials/main.cpp'),'utf8'),'// source')
     assert.deepEqual(await app.evaluate(()=>globalThis.writes.slice(0,2)),['problems.list','problem.packages'])
     await at('language').selectOption('english')
     await click('tutorial')

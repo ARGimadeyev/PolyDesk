@@ -5,4 +5,9 @@
       <file path="files/answer.txt"/>
     </resources>
   </files>
+  <assets>
+    <solutions>
+      <solution tag="main"><source path="solutions/main.cpp" type="cpp.g++17"/></solution>
+    </solutions>
+  </assets>
 </problem>

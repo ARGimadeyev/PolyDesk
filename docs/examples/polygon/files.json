@@ -1,5 +1,6 @@
 {
   "files": [
+    {"path": "solutions/main.cpp", "file": "main.cpp"},
     {"path": "files/answer.txt", "file": "000001-answer.txt"}
   ],
   "properties": {"russian": {"custom": "сохранить"}},

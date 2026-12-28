@@ -464,7 +464,7 @@ test('сбой дозагрузки не удаляет правки учите�
   const {workspace,download,root,remote,api}=await setup(t)
   await createProject(root,remote.data)
   await workspace.store.bind(root,'key/5',remote.data,7)
-  const file=join(root,'polygon/materials/000001-main.cpp')
+  const file=join(root,'polygon/materials/main.cpp')
   const copy=fs.copyFile
   t.mock.method(fs,'copyFile',async(src,target,...args)=>{
     if(target===join(root,'tests/01')){
@@ -547,7 +547,7 @@ test('подмена исходника ссылкой после проверк
   const {exportArchive}=require('../dist/archive')
   await download()
   const project=await require('../dist/project').openProject(root)
-  const source=join(root,'polygon/materials/000001-main.cpp')
+  const source=join(root,'polygon/materials/main.cpp')
   const open=fs.open
   t.mock.method(fs,'open',async(path,...args)=>{
     if(path.endsWith('.tmp')){

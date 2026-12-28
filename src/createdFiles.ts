@@ -6,7 +6,7 @@ export function fileStamp(s:BigIntStats){
 }
 
 // Verify the opened file before reading any bytes, even if the name was replaced after lstat.
-export async function readCheckedFile(path:string,limit:number,sizeError:string){
+export async function readCheckedFile(path:string,limit:number,sizeError:string,prefix=limit){
   const before=await fs.lstat(path,{bigint:true})
   if(!before.isFile()) throw Error('Нужен обычный файл без ссылок: '+path)
   if(before.size>limit) throw Error(sizeError)
@@ -15,7 +15,7 @@ export async function readCheckedFile(path:string,limit:number,sizeError:string)
   const handle=await fs.open(path,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK)
   try {
     if(fileStamp(await handle.stat({bigint:true}))!==expected) throw changed()
-    const bytes=Buffer.alloc(Number(before.size))
+    const bytes=Buffer.alloc(Math.min(prefix,Number(before.size)))
     for(let offset=0;offset<bytes.length;){
       const {bytesRead}=await handle.read(bytes,offset,bytes.length-offset,offset)
       if(!bytesRead) throw changed()

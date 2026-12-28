@@ -6,7 +6,7 @@ const {join}=require('node:path')
 const {makeArchive}=require('./archive.cjs')
 const {readArchive,exportArchive}=require('../dist/archive')
 const {createProject,openProject}=require('../dist/project')
-const {readPrograms}=require('../dist/programs')
+const {readPrograms,planAddProgram,applyProgramPlan,previewProgram}=require('../dist/programs')
 
 async function folder(t){
   const root=await fs.mkdtemp(join(tmpdir(),'PolyDesk programs '))
@@ -14,7 +14,7 @@ async function folder(t){
   return root
 }
 async function unpack(dir,zip,name){
-  const {data,tests}=await readArchive(zip)
+  const {data,tests}=await readArchive(zip,async ({path})=>{assert.equal(path,'solutions/main.cpp');return 'other.cpp'})
   return (await createProject(join(dir,name),data,undefined,tests)).root
 }
 async function fixture(t,xml,extra={},tests='<test method="manual"/>'){
@@ -60,7 +60,7 @@ test('ZIP → IDE → копия → ZIP: назначения, зависимо
   assert.deepEqual(data.assets,['solution'])
   assert.deepEqual(await fs.readFile(disk(root,data)),bytes)
   const main=first.programs.find(p=>p.tag==='main')
-  assert.match(main.file,/^\d{6}-main\.cpp$/)
+  assert.equal(main.file,'other.cpp')
   assert.equal(await fs.readFile(disk(root,main),'utf8'),'solution')
   inputs[main.path]='changed\r\n'
   await fs.writeFile(disk(root,main),inputs[main.path])
@@ -105,16 +105,16 @@ test('повреждённый индекс и потерянный матери
   const index=JSON.parse(await fs.readFile(json))
   const item=index.files[0]
   for(const [change,reason] of [[{file:'000099-copy.cpp'},/неоднознач.*files\/check.cpp/i],
-    [{path:'files/other.cpp'},/неоднознач.*000001-check.cpp/i],[{path:'../lost'},/опасн.*\.\.\/lost/i],
+    [{path:'files/other.cpp'},/неоднознач.*check.cpp/i],[{path:'../lost'},/опасн.*\.\.\/lost/i],
     [{file:'../lost'},/\.\.\/lost/]]){
     await fs.writeFile(json,JSON.stringify({...index,files:[item,{...item,...change}]}))
     await assert.rejects(readPrograms(root),reason)
   }
   await fs.writeFile(json,JSON.stringify(index))
   await fs.unlink(disk(root,item))
-  await assert.rejects(readPrograms(root),/files\/check.cpp.*000001-check.cpp/)
+  await assert.rejects(readPrograms(root),/files\/check.cpp.*check.cpp/)
   await fs.symlink(join(dir,'in.zip'),disk(root,item))
-  await assert.rejects(readPrograms(root),/обычный файл.*000001-check.cpp/)
+  await assert.rejects(readPrograms(root),/обычный файл.*check.cpp/)
 })
 
 test('чтение папки без материалов и проверка ссылок на judging.xml обходятся без записи',async t=>{
@@ -210,3 +210,193 @@ for(const name of ['tests/judging.xml','polygon/problem.xml','polygon/files.json
     assert.equal(replaced,true)
   })
 }
+
+test('коллизии ZIP возвращаются списком, отмена и выбор имени не меняют пути',async t=>{
+  const dir=await folder(t),zip=join(dir,'in.zip')
+  await makeArchive(zip,undefined,{'a/main.cpp':'a','b/MAIN.cpp':'b','c/main.cpp':'c'})
+  await assert.rejects(readArchive(zip),e=>e.conflicts.length===2&&e.message.includes('b/MAIN.cpp'))
+  await assert.rejects(readArchive(zip,async()=>undefined),/отмен/i)
+  const {tests,data}=await readArchive(zip,async({path})=>path[0]+'.cpp')
+  const {root}=await createProject(join(dir,'task'),data,undefined,tests)
+  assert.deepEqual((await fs.readdir(join(root,'polygon/materials'))).sort(),['b.cpp','c.cpp','main.cpp'])
+})
+
+const solution={path:'solutions/main.cpp',purpose:'solution',type:'cpp.g++17',tag:'main'}
+async function local(t){
+  const dir=await folder(t),root=join(dir,'local'),src=join(dir,'main.cpp')
+  await fs.mkdir(root)
+  await fs.writeFile(src,'исходник\r\n')
+  return {dir,root,src,materials:join(root,'polygon/materials')}
+}
+test('план не пишет, первое добавление, отмена, сравнение и явная замена',async t=>{
+  const {root,src,materials}=await local(t)
+  const plan=await planAddProgram(root,src,solution)
+  assert.deepEqual(plan.conflicts,[])
+  assert.deepEqual(await fs.readdir(root),[])
+  await applyProgramPlan(plan)
+  assert.deepEqual(await fs.readdir(materials),['main.cpp'])
+  assert.equal((await readPrograms(root)).programs[0].tag,'main')
+  await assert.rejects(applyProgramPlan(plan),/изменил/i)
+  await fs.writeFile(src,'new')
+  const replace=await planAddProgram(root,src,solution)
+  assert.equal(replace.before.text,'исходник\r\n')
+  assert.equal(replace.after.text,'new')
+  await assert.rejects(applyProgramPlan(replace),/подтверд/i)
+  await fs.writeFile(join(materials,'main.cpp'),'IDE')
+  await assert.rejects(applyProgramPlan(replace,true),/изменил/i)
+  assert.equal((await previewProgram(root,solution.path)).text,'IDE')
+  await applyProgramPlan(await planAddProgram(root,src,solution),true)
+  assert.equal((await previewProgram(root,solution.path)).text,'new')
+})
+
+test('смешанный формат, кириллица, неизвестные поля, IDE, копия и новый импорт',async t=>{
+  const {dir,root}=await fixture(t,'<extension keep="yes"/>',{'files/main.cpp':'old'})
+  const json=join(root,'polygon/files.json'),materials=join(root,'polygon/materials')
+  await fs.rename(join(materials,'main.cpp'),join(materials,'000001-main.cpp'))
+  await fs.writeFile(json,(await fs.readFile(json,'utf8')).replace('"main.cpp"','"000001-main.cpp"').replace('{','{"big":9007199254740993,'))
+  const src=join(dir,'main.cpp')
+  await fs.writeFile(src,'text\r\n')
+  await applyProgramPlan(await planAddProgram(root,src,{...solution,file:'ответ.cpp'}))
+  assert.match(await fs.readFile(json,'utf8'),/9007199254740993/)
+  assert.match(await fs.readFile(join(root,'polygon/problem.xml'),'utf8'),/extension keep="yes"/)
+  const p=await openProject(root),copy=await createProject(join(dir,'copy'),p.data,p)
+  for(const path of [root,copy.root]){
+    assert.deepEqual((await fs.readdir(join(path,'polygon/materials'))).sort(),['000001-main.cpp','ответ.cpp'])
+    assert.equal((await readPrograms(path)).programs[0].path,solution.path)
+  }
+  const out=join(dir,'out.zip')
+  await exportArchive(copy,out)
+  const restored=await unpack(dir,out,'restored')
+  assert.equal((await previewProgram(restored,solution.path)).text,'text\r\n')
+  assert.equal((await previewProgram(restored,'files/main.cpp')).text,'old')
+})
+
+test('диск, ссылки, регистр, Unicode, ограничения ОС и правка перед записью',async t=>{
+  const {root,dir}=await fixture(t,'',{'files/a.cpp':'a'})
+  const src=join(dir,'main.cpp'),materials=join(root,'polygon/materials')
+  await fs.writeFile(src,'original')
+  await fs.writeFile(join(materials,'Ёж.cpp'),'untracked')
+  await fs.symlink(src,join(materials,'link'))
+  for(const file of ['link','ёж.cpp','Ёж.CPP','A.cpp','../x','x/y','C:x','x.','aux.txt','COM¹.cpp','nul .h','.git','я'.repeat(130)]){
+    const plan=await planAddProgram(root,src,{...solution,file})
+    assert.ok(plan.conflicts.length,file)
+    await assert.rejects(applyProgramPlan(plan,true))
+  }
+  for(const path of ['../file','problem.xml','tests/01','files/a.cpp']){
+    const plan=await planAddProgram(root,src,{...solution,path})
+    assert.ok(plan.conflicts.length,path)
+  }
+  for(const target of [src,join(root,'polygon/files.json'),join(root,'polygon/problem.xml'),join(materials,'MAIN.cpp')]){
+    const plan=await planAddProgram(root,src,solution)
+    await fs.appendFile(target,' ')
+    await assert.rejects(applyProgramPlan(plan),/изменил/i)
+  }
+  assert.equal(await fs.readFile(join(materials,'Ёж.cpp'),'utf8'),'untracked')
+  await assert.rejects(fs.stat(join(materials,'main.cpp')),{code:'ENOENT'})
+})
+
+for(const name of ['files.json','problem.xml']) test('откат при отказе записи '+name,async t=>{
+  const {dir,root}=await fixture(t,'<extension/>',{'files/check.cpp':'check'})
+  const src=join(dir,'main.cpp'),base=join(root,'polygon')
+  await fs.writeFile(src,'text')
+  const snapshot=async()=>Promise.all(['files.json','problem.xml','README.md'].map(n=>fs.readFile(join(base,n))))
+  const before=await snapshot(),plan=await planAddProgram(root,src,solution),open=fs.open
+  let failed=false
+  t.mock.method(fs,'open',async(path,flags,...args)=>{
+    if(path===join(base,name)&&flags==='wx'&&!failed){failed=true;throw Error('нет места')}
+    return open(path,flags,...args)
+  })
+  await assert.rejects(applyProgramPlan(plan),/нет места/)
+  assert.deepEqual(await snapshot(),before)
+  assert.deepEqual(await fs.readdir(join(base,'materials')),['check.cpp'])
+})
+
+test('ограниченный просмотр UTF-8 и двоичных файлов только по индексу',async t=>{
+  const {root}=await fixture(t,'',{'files/a':'x'+'я'.repeat(50000),'files/b':Buffer.from([0,255])})
+  const view=await previewProgram(root,'files/a')
+  assert.ok(view.truncated&&Buffer.byteLength(view.text)<=65536&&!view.text.includes('�'))
+  assert.equal((await previewProgram(root,'files/b')).text,undefined)
+  await assert.rejects(previewProgram(root,'../secret'))
+})
+
+test('большая зависимость копируется целиком, предпросмотр ограничен, замена сверяет хвост',async t=>{
+  const {root,src,materials}=await local(t)
+  const data=Buffer.alloc(17*1024**2,65)
+  await fs.writeFile(src,data)
+  const dep={path:'files/data.bin',file:'data.bin',purpose:'resource'}
+  const plan=await planAddProgram(root,src,dep)
+  assert.equal(plan.after.text.length,65536)
+  await applyProgramPlan(plan)
+  const target=join(materials,'data.bin')
+  assert.deepEqual(await fs.readFile(target),data)
+  assert.equal((await readPrograms(root)).resources[0].path,dep.path)
+  const next=await planAddProgram(root,src,dep)
+  const handle=await fs.open(target,'r+')
+  try {await handle.write(Buffer.from('B'),0,1,data.length-1)} finally {await handle.close()}
+  await assert.rejects(applyProgramPlan(next,true),/изменил/i)
+  assert.equal((await fs.readFile(target)).at(-1),66)
+})
+
+test('при отказе XML откат оставляет изменённый в IDE исходник и чужую инструкцию',async t=>{
+  const {dir,root}=await fixture(t,'<extension/>',{'files/other':'other'})
+  const src=join(dir,'main.cpp'),base=join(root,'polygon'),target=join(base,'materials/main.cpp')
+  await fs.writeFile(src,'new')
+  await fs.writeFile(join(base,'README.md'),'моя инструкция')
+  const plan=await planAddProgram(root,src,solution),open=fs.open
+  t.mock.method(fs,'open',async(path,flags,...args)=>{
+    if(path===join(base,'problem.xml')&&flags==='wx'){
+      await fs.writeFile(target,'IDE')
+      throw Error('нет места')
+    }
+    return open(path,flags,...args)
+  })
+  await assert.rejects(applyProgramPlan(plan),/нет места/)
+  assert.equal(await fs.readFile(target,'utf8'),'IDE')
+  assert.equal(await fs.readFile(join(base,'README.md'),'utf8'),'моя инструкция')
+  assert.deepEqual((await readPrograms(root)).files,[{path:'files/other',file:'other'}])
+})
+
+test('неоднозначный XML, повтор основного решения и ссылка не дают записать файл',async t=>{
+  const {root,src,materials}=await local(t)
+  await applyProgramPlan(await planAddProgram(root,src,solution))
+  const other={...solution,path:'solutions/other.cpp',file:'other.cpp'}
+  const duplicate=await planAddProgram(root,src,other)
+  assert.match(duplicate.conflicts.join(' '),/основное решение/)
+  const xml=join(root,'polygon/problem.xml')
+  await fs.writeFile(xml,'<problem><judging/><assets/><assets/></problem>')
+  const conflict=await planAddProgram(root,src,other)
+  assert.match(conflict.conflicts.join(' '),/повторяется раздел/)
+  await fs.writeFile(xml,'<problem><judging/><judging/></problem>')
+  await assert.rejects(planAddProgram(root,src,other),/judging/)
+  assert.deepEqual(await fs.readdir(materials),['main.cpp'])
+})
+
+test('сведения о зависимостях доступны ядру по назначению и типу выбранного файла',async t=>{
+  const {root}=await fixture(t,'<files><resources><file path="files/testlib.h" for-type="cpp.*"/>'+
+    '<file path="files/only.h"><assets><asset name="checker"/></assets></file></resources></files>'+
+    '<assets><solutions><solution>'+source('solutions/main.cpp')+'</solution></solutions></assets>',
+    {'files/testlib.h':'header','files/only.h':'other','solutions/main.cpp':'main'})
+  const view=await previewProgram(root,'solutions/main.cpp')
+  assert.deepEqual(view.dependencies.map(r=>r.path),['files/testlib.h'])
+  assert.equal(view.assigned[0].role,'solution')
+})
+
+test('опасный путь XML нельзя спрятать за безопасным локальным именем',async t=>{
+  const {root,src}=await local(t)
+  for(const path of ['files/LPT¹.cpp','files/con .cpp','files/\ud800.cpp','files/.git/hooks/file']){
+    const plan=await planAddProgram(root,src,{...solution,path,file:'good.cpp'})
+    assert.ok(plan.conflicts.length,path)
+  }
+})
+
+test('выбранное при конфликте имя не вытесняет свободное исходное имя из ZIP',async t=>{
+  const dir=await folder(t),zip=join(dir,'in.zip')
+  await makeArchive(zip,undefined,{'a/main.cpp':'a','b/main.cpp':'b','c/slow.cpp':'c'})
+  const asked=[]
+  const result=await readArchive(zip,async({path})=>{
+    asked.push(path)
+    return asked.length===1?'slow.cpp':'other.cpp'
+  })
+  assert.deepEqual(asked,['b/main.cpp','b/main.cpp'])
+  assert.deepEqual(result.tests.materials.index.files.map(f=>f.file),['main.cpp','other.cpp','slow.cpp'])
+})

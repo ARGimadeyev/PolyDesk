@@ -1,5 +1,9 @@
-import type {Element} from '@xmldom/xmldom'
-import {readMaterials,safeMaterialPath,type MaterialFile} from './materials'
+import fs = require('node:fs/promises')
+import {basename,join} from 'node:path'
+import {fileStamp,readCheckedFile} from './createdFiles'
+import {installProgram,digest,inspectSource,previewLimit} from './programWrite'
+import {XMLSerializer,type Element} from '@xmldom/xmldom'
+import {readMaterials,safeMaterialPath,parseManifest,validate,limit,nameKey,localName,type MaterialFile} from './materials'
 import {entries,readJudging} from './testFiles'
 import {children} from './testGroups'
 
@@ -148,4 +152,136 @@ export async function readPrograms(root:string):Promise<ProgramCatalog>{
   }
   for(const program of programs) program.type=types.get(program.path)??undefined
   return {files,programs,resources,commands,diagnostics}
+}
+
+function describe(bytes:Buffer,size=bytes.length){
+  const prefix=bytes.subarray(0,previewLimit),truncated=size>prefix.length
+  let text:string|undefined
+  if(!prefix.includes(0)){
+    try {text=new TextDecoder('utf-8',{fatal:true}).decode(prefix,{stream:truncated})}
+    catch(error){if(!(error instanceof TypeError)) throw error} // Non-UTF-8 attachment.
+  }
+  return {size,text,truncated}
+}
+
+export async function programPage(root:string,path?:string){
+  const catalog=await readPrograms(root)
+  const selected=path??catalog.files[0]?.path
+  const view=selected?await preview(root,selected,catalog):undefined
+  return {files:catalog.files,diagnostics:catalog.diagnostics.slice(0,100),view}
+}
+
+export async function previewProgram(root:string,path:string){
+  return preview(root,path,await readPrograms(root))
+}
+async function preview(root:string,path:string,catalog:ProgramCatalog){
+  const item=catalog.files.find(f=>f.path===path)
+  if(!item||!localName(item.file)) throw Error('Нет файла в polygon/files.json: '+path)
+  const physical=join(root,'polygon','materials',item.file)
+  const stat=await fs.lstat(physical,{bigint:true})
+  const bytes=await readCheckedFile(physical,512*1024**2,'Слишком большой файл.',previewLimit)
+  if(fileStamp(stat)!==fileStamp(await fs.lstat(physical,{bigint:true}))) throw changed()
+  const assigned=catalog.programs.filter(p=>p.path===path)
+  const dependencies=catalog.resources.filter(r=>r.path===path||assigned.some(p=>
+    (!r.assets.length||r.assets.includes(p.role))&&(!r.forType||!p.type||r.forType==='*'||r.forType===p.type||
+      r.forType.endsWith('*')&&p.type.startsWith(r.forType.slice(0,-1)))))
+  return {...item,physical,assigned,dependencies,stamp:fileStamp(stat),...describe(bytes,Number(stat.size))}
+}
+
+export type AddProgram={
+  path:string
+  file?:string
+  purpose:'solution'|'checker'|'validator'|'interactor'|'executable'|'resource'
+  type?:string
+  tag?:string
+}
+function declare(root:Element,input:AddProgram){
+  const {path,purpose,type,tag}=input
+  if(!['solution','checker','validator','interactor','executable','resource'].includes(purpose)||
+    [type,tag].some(value=>value!==undefined&&(typeof value!=='string'||!/^[a-zA-Z0-9._+#-]{0,80}$/.test(value))))
+    throw Error('Проверьте назначение, тип и тег программы.')
+  function append(parent:Element,name:string){
+    const node=root.ownerDocument!.createElement(name)
+    parent.appendChild(node)
+    return node
+  }
+  function section(parent:Element,name:string){
+    const nodes=children(parent,name)
+    if(nodes.length>1) throw Error('В polygon/problem.xml повторяется раздел '+name+'.')
+    return nodes[0]??append(parent,name)
+  }
+  const files=purpose==='resource'||purpose==='executable'
+  let container=section(root,files?'files':'assets')
+  if(purpose==='checker'||purpose==='interactor'){
+    if(children(container,purpose).length) throw Error('В polygon/problem.xml уже есть '+purpose+'.')
+  } else container=section(container,purpose+'s')
+  if(purpose==='solution'&&tag==='main'&&children(container,'solution').some(n=>n.getAttribute('tag')==='main'))
+    throw Error('В задаче уже есть основное решение.')
+  const node=append(container,purpose==='resource'?'file':purpose)
+  if(purpose==='solution'&&tag) node.setAttribute('tag',tag)
+  const source=purpose==='resource'?node:append(node,'source')
+  source.setAttribute('path',path)
+  if(type) source.setAttribute('type',type)
+  const xml=new XMLSerializer().serializeToString(root.ownerDocument!)
+  parseManifest(xml)
+  return xml
+}
+
+function changed(){return Error('Файлы изменились. Сравните их заново.')}
+async function prepare(root:string,source:string,input:AddProgram){
+  if(!(await fs.lstat(root)).isDirectory()) throw Error('Нужна папка задачи без ссылок.')
+  const dir=join(root,'polygon','materials')
+  const current=await readMaterials(root)
+  const index=current?.index??{files:[],properties:{},images:[]}
+  const {path}=input,file=input.file??basename(source)
+  const conflicts:string[]=[]
+  const registered=index.files.find(item=>item.path===path)
+  const replace=!!registered&&registered.file===file
+  if(!localName(file)) conflicts.push('Недопустимое имя файла. Выберите другое имя.')
+  else {
+    const key=nameKey(file)
+    const disk=current?await fs.readdir(dir):[]
+    const occupied=disk.find(n=>nameKey(n)===key&&(!replace||n!==file))
+    if(occupied) conflicts.push('Имя занято на диске: '+occupied+'. Выберите другое имя.')
+    if(registered&&!replace) conflicts.push('Путь ZIP уже связан с '+registered.file+'. Измените путь или сравните файлы для замены.')
+  }
+  const read=async(name:string)=>{
+    const {prefix,size,hash}=await inspectSource(name)
+    return {...describe(prefix,size),hash}
+  }
+  const after=await read(source)
+  const before=replace&&!conflicts.length?await read(join(dir,file)):undefined
+  if(path==='files/statements.ftl'&&after.size>limit) conflicts.push('Шаблон превышает 16 МиБ.')
+  let xml=current?.xml??'<problem><judging/></problem>',raw=current?.raw
+  if(!replace&&!conflicts.length){
+    try {
+      index.files.push({path,file})
+      validate(index)
+      xml=declare(current?.manifest??parseManifest(xml),input)
+      raw=JSON.stringify(index,null,2)+'\n'
+      if(Buffer.byteLength(raw)>limit||Buffer.byteLength(xml)>limit) conflicts.push('Слишком большой индекс или XML.')
+    } catch(e){
+      if(!(e instanceof Error)) throw e
+      conflicts.push(e.message)
+    }
+  }
+  if((current?.total??0)+after.size-(before?.size??0)>4*1024**3) conflicts.push('Материалы превышают 4 ГиБ.')
+  const revision=digest(JSON.stringify([root,source,input,current&&digest(current.raw),current&&digest(current.xml),before?.hash,after.hash]))
+  const plan={root,source,input,file,conflicts,before,after,revision}
+  return {plan,raw,xml,oldRaw:current?.raw,oldXml:current?.xml}
+}
+
+export async function planAddProgram(root:string,source:string,input:AddProgram){
+  return (await prepare(root,source,input)).plan
+}
+export type ProgramPlan=Awaited<ReturnType<typeof planAddProgram>>
+export async function applyProgramPlan(plan:ProgramPlan,confirmReplacement=false){
+  if(plan.conflicts.length) throw Error(plan.conflicts.join('\n'))
+  const next=await prepare(plan.root,plan.source,plan.input)
+  if(next.plan.conflicts.length||next.plan.revision!==plan.revision||!next.raw) throw changed()
+  const {file,before}=next.plan
+  if(before&&confirmReplacement!==true) throw Error('Сравните файлы и подтвердите замену.')
+  if(before?.hash===next.plan.after.hash) return
+  await installProgram({root:plan.root,file,source:plan.source,hash:next.plan.after.hash,replace:before?.hash,
+    raw:next.raw,xml:next.xml,oldRaw:next.oldRaw,oldXml:next.oldXml})
 }

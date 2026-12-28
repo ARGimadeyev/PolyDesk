@@ -11,6 +11,7 @@
   <script defer src="../dist/groups.js"></script>
   <script defer src="../dist/navigation.js"></script>
   <script defer src="../dist/editor.js"></script>
+  <script defer src="../dist/filePage.js"></script>
   <script defer src="../dist/comparison.js"></script>
 </head>
 <body>
@@ -37,6 +38,7 @@
     <div class="label">Текущая задача</div>
     <button id="statement" class="selected"><svg><use href="#page"/></svg>Условие</button>
     <button id="tests"><svg><use href="#code"/></svg>Тесты</button>
+    <button id="files"><svg><use href="#folder"/></svg>Файлы</button>
     <button id="history"><svg><use href="#historyIcon"/></svg>История</button>
     <hr>
     <div class="label">Polygon <span id="boundId"></span></div>
@@ -119,7 +121,52 @@
       </div>
     </section>
     <section id="testPage" aria-label="Тесты" hidden></section>
+    <section id="filePage" aria-label="Файлы" hidden>
+      <div class="sheetTop">
+        <h1>Файлы</h1>
+        <button id="reloadPrograms">Обновить</button>
+        <button id="addProgram" class="primary"><svg><use href="#plus"/></svg>Добавить файл</button>
+      </div>
+      <small id="programStatus" role="status"></small>
+      <div id="programWarnings" class="testWarnings" role="alert"></div>
+      <div id="programDetails">
+        <div class="sheetBar">
+          <select id="programList" aria-label="Файл задачи"></select>
+          <button id="openProgram"><svg><use href="#code"/></svg>Открыть в VS Code</button>
+        </div>
+        <dl id="programInfo"></dl>
+        <small id="programSize"></small>
+        <pre id="programText" tabindex="0"></pre>
+      </div>
+    </section>
   </main>
+  <dialog id="programDialog" class="compact" aria-labelledby="programTitle">
+    <h2 id="programTitle">Добавить файл</h2>
+    <small id="programSource"></small>
+    <label>Назначение<select id="programPurpose">
+      <option value="executable">Программа</option><option value="solution">Решение</option>
+      <option value="checker">Чекер</option><option value="validator">Валидатор</option>
+      <option value="interactor">Интерактор</option><option value="resource">Зависимость</option>
+    </select></label>
+    <label id="solutionTag" hidden>Тег решения<select id="programTag">
+      <option value="">Без тега</option><option value="main">Основное</option>
+      <option value="accepted">Верное</option><option value="wrong-answer">Неверное</option>
+    </select></label>
+    <label>Тип исходника<input id="programType" placeholder="Например, cpp.g++17"></label>
+    <label>Путь в ZIP<input id="programZip" spellcheck="false"></label>
+    <label>Имя на диске<input id="programFile" spellcheck="false"></label>
+    <small>Файл будет сохранён в polygon/materials/. Имя на диске можно изменить независимо от пути в ZIP.</small>
+    <article id="programCompare" hidden></article>
+    <span id="programError" role="alert"></span>
+    <div><button id="cancelProgram">Отмена</button><button id="planProgram" class="primary">Проверить</button>
+      <button id="applyProgram" class="primary" hidden>Добавить</button></div>
+  </dialog>
+  <dialog id="archiveDialog" class="compact" aria-labelledby="archiveTitle">
+    <h2 id="archiveTitle">Выберите имя на диске</h2>
+    <p id="archiveReason"></p>
+    <label>Имя в materials/<input id="archiveName" spellcheck="false"></label>
+    <div><button id="cancelName">Отменить импорт</button><button id="acceptName" class="primary">Продолжить</button></div>
+  </dialog>
   <dialog id="panel" aria-labelledby="heading">
     <div id="catalogBar" hidden>
       <div class="brand"><img src="polydesk.png" width="38" height="38" alt=""><span>Poly<span class="suffix">Desk</span></span></div>

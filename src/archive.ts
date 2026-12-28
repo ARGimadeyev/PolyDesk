@@ -15,11 +15,14 @@ import {randomUUID} from 'node:crypto'
 import {pipeline} from 'node:stream/promises'
 import {primaryText,optional,validateBook,type Translation} from './book'
 import type {Project} from './project'
-import {addMaterial,exportManifest,materialIndex,readMaterials,rendered,resourceName,sections} from './materials'
+import {addMaterial,exportManifest,MaterialConflicts,materialIndex,type ChooseName,readMaterials,rendered,resourceName,sections} from './materials'
 import type {EntryInfo} from './zipEntries'
 
 // Read the editable sections now. Stream remaining files only after the user accepts.
-export async function readArchive(path:string) {
+export async function readArchive(path:string,chooseName?:ChooseName) {
+  return inspectArchive(path,new Map(),chooseName)
+}
+async function inspectArchive(path:string,names:Map<string,string>,chooseName?:ChooseName) {
   const zip=await openPromise(path,{strictFileNames:true,autoClose:false})
   const files=new Map<string,string>()
   const resources:Resources=new Map()
@@ -165,7 +168,20 @@ export async function readArchive(path:string) {
     const placeholder=doc.createElement('judging')
     if(judging) root.replaceChild(placeholder,judging)
     else root.appendChild(placeholder)
-    tests.materials={index:materialIndex(materials,metadata,[...images]),xml:new XMLSerializer().serializeToString(root),entries:materials}
+    for(;;){
+      try {
+        const index=materialIndex(materials,metadata,[...images],names)
+        tests.materials={index,xml:new XMLSerializer().serializeToString(root),entries:materials}
+        break
+      } catch(error){
+        if(!(error instanceof MaterialConflicts)||!chooseName) throw error
+        for(const conflict of error.conflicts){
+          const file=await chooseName(conflict)
+          if(file===undefined) throw Error('Импорт отменён.')
+          names.set(conflict.path,file)
+        }
+      }
+    }
   }
   return {data,pdf,tests,resources,revision,skipped}
 }
@@ -258,7 +274,8 @@ export async function exportArchive(project:Project,destination:string){
     }
     zip.end()
     await pipeline(zip.outputStream,file.createWriteStream())
-    await readArchive(temp)
+    // Export checks the existing mapping. A fresh import may choose different local names.
+    await inspectArchive(temp,new Map(materials?.index.files.map(f=>[f.path,f.file])))
     await fs.copyFile(temp,destination,fs.constants.COPYFILE_EXCL)
   } finally {await file.close();await fs.unlink(temp).catch(()=>{})}
 }
