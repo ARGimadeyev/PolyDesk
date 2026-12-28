@@ -90,7 +90,14 @@ jobs:
           test "$(readlink squashfs-root/AppRun)" = polydesk
           cd "$GITHUB_WORKSPACE"
           node scripts/check-package.cjs "$RUNNER_TEMP/squashfs-root/resources/app.asar"
-          POLYDESK_BINARY=$(realpath .work/release/*.AppImage) xvfb-run -a node tests/packaged.cjs portable
+      - name: Test AppImage without a persistent FUSE mount
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          export POLYDESK_BINARY=$(realpath .work/release/*.AppImage)
+          export APPIMAGE_EXTRACT_AND_RUN=1
+          xvfb-run -a node tests/packaged.cjs portable
+          xvfb-run -a node tests/preview.cjs
 
       - name: Install NSIS
         if: runner.os == 'Windows'
@@ -149,10 +156,14 @@ jobs:
           version: '2025'
           packages: >-
             scheme-small collection-langcyrillic cm-super comment epigraph expdlist
-            multirow siunitx ulem import iftex xcolor
+            multirow siunitx ulem import iftex xcolor nextpage translations fontname
       - name: Exercise installed PolyDesk
         shell: bash
         run: |
+          pdflatex --version
+          for file in nextpage.sty translations.sty epigraph.sty siunitx.sty t2aenc.def russianb.ldf; do
+            kpsewhich "$file" || { echo "::error::Missing TeX file $file"; exit 1; }
+          done
           if [[ "$RUNNER_OS" == Linux ]]; then
             xvfb-run -a node tests/packaged.cjs portable
             xvfb-run -a node tests/preview.cjs
