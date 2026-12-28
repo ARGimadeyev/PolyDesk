@@ -15,9 +15,10 @@ function openTestPage(){
   byId('testPage').hidden=false
   byId('statementPage').hidden=true
   for(const key of ['statement','examples','tests']) byId(key).classList.toggle('selected',key==='tests')
+  navigationState()
 }
-function showTestPage(data:TestData,saved:boolean){
-  const keepGroups=saved&&groupMode
+function showTestPage(data:TestData,saved:boolean,refresh=false){
+  const keepGroups=(saved||refresh)&&groupMode
   clearTestPage()
   testData=data
   testSheet=data.sheet
@@ -27,6 +28,7 @@ function showTestPage(data:TestData,saved:boolean){
   if(saved) byId('sheetStatus').textContent='Сохранено в папке задачи'
 }
 function touchTests(redraw=false){
+  serverMessage=''
   testsDirty=true
   notice('')
   if(redraw) drawTests()
@@ -107,14 +109,25 @@ function drawTests(){
   page.replaceChildren()
   const top=add(page,'div','')
   top.className='sheetTop'
+  add(top,'h1','Тесты')
+  const options=add(top,'button','Действия ▾')
+  options.id='testOptions'
+  options.setAttribute('popovertarget','testMenu')
+  const menu=add(top,'div','')
+  menu.id='testMenu'
+  menu.className='menu'
+  menu.popover='auto'
   const tabs=add(top,'nav','')
   testButton(tabs,'Тесты · '+(sheet?.rows.length??data.ids.length),()=>{groupMode=false;drawTests()},'backToTests').classList.toggle('selected',!groupMode)
   if(sheet) testButton(tabs,'Группы · '+sheet.groups.length,()=>{groupMode=true;drawTests()},'testGroups').classList.toggle('selected',groupMode)
-  testButton(top,'Проверить набор',()=>run('checkTests'),'checkTests').disabled=testsDirty||!sheet
-  testButton(top,'История набора',()=>run('testHistory'),'testHistory').disabled=testsDirty
-  testButton(top,'Открыть папку',()=>run('testFolder'),'openTestFolder')
-  testButton(top,testsDirty?'Отменить правки':'Обновить',()=>run('tests','reset'),'resetTests')
-  const status=add(page,'div',testsDirty?'Изменения попадут в файлы при сохранении':'Входы и ответы редактируются в файлах. После правок в IDE нажмите «Обновить».')
+  testButton(tabs,'Примеры · '+exampleRows.length,()=>showExamples(true),'testExamples')
+  const check=testButton(top,'Проверить набор',()=>run('checkTests'),'checkTests')
+  check.className='primary'
+  check.disabled=testsDirty||!sheet
+  testButton(menu,'История набора',()=>run('testHistory'),'testHistory').disabled=testsDirty
+  testButton(menu,'Открыть папку',()=>run('testFolder'),'openTestFolder')
+  testButton(menu,testsDirty?'Отменить правки':'Обновить',()=>run('tests','reset'),'resetTests')
+  const status=add(page,'div',testsDirty?'Изменения попадут в файлы при сохранении':'Входы и ответы редактируются в файлах. При возврате из IDE файлы обновляются автоматически.')
   status.id='sheetStatus'
   status.setAttribute('role','status')
   if(data.warnings.length){

@@ -3,14 +3,32 @@ const impact=byId('impact')
 const scrollArea=panel.querySelector('.scroll')!
 let reviewButtons:string[]=[]
 
+function countBreaks(text:string){
+  let count=0
+  for(let i=text.indexOf('\n');i>=0;i=text.indexOf('\n',i+1)) count++
+  return count
+}
 function renderLines(article:HTMLElement,lines:Delta[number]['lines']) {
-  const pre=add(article,'pre','')
-  for(const line of lines) {
+  const view=add(article,'div','')
+  view.className='unified'
+  let before=1,after=1
+  for(const line of lines){
     const prefix=line.added?'+ ':line.removed?'− ':'  '
-    const value=line.value.replace(/\n$/,'')
-    const marked=value.replace(/^$/gm,'⟨пустая строка⟩').replace(/^/gm,prefix)
-    const span=add(pre,'span',marked)
-    span.className=line.added?'plus':line.removed?'minus':''
+    const text=line.value.replace(/\n$/,'')
+    const values=text.split('\n',1501)
+    // Keep pathological replacements as a single selectable block.
+    const blocks=values.length>1500?[text]:values
+    const size=values.length>1500?1+countBreaks(text):1
+    for(const value of blocks){
+      const row=add(view,'div','')
+      row.className='diffLine'
+      row.dataset.before=line.added?'':String(before)
+      row.dataset.after=line.removed?'':String(after)
+      const span=add(row,'span',prefix+(value||'⟨пустая строка⟩'))
+      span.className=line.added?'plus':line.removed?'minus':''
+      if(!line.added) before+=size
+      if(!line.removed) after+=size
+    }
   }
 }
 
@@ -34,43 +52,79 @@ function group(parent:HTMLElement,id:string,title:string,diff:Delta,selectable=f
   }
 }
 
-function choice(article:HTMLElement,key:keyof EditorFields,source:string,local:string|number,other:string|number,
+function choice(article:HTMLElement,key:string,source:string,local:string|number,other:string|number,
                 fragments:PreviewData['merge']['fragments'][keyof EditorFields],hasBase=true) {
   const parts=fragments??[{id:key,line:0,local:[String(local)],other:[String(other)]}]
-  const controls=new Map<string,HTMLSelectElement>()
+  const label=article.querySelector('b')!.textContent
   if(!fragments && sections.some(k=>k===key) && hasBase)
-    add(article,'small','Больше 1500 строк. Выберите раздел целиком.')
-  for(const part of parts) {
-    if(Array.isArray(part)) continue
-    const heading=part.line?'Фрагмент со строки '+part.line+' общей версии':'Поле целиком'
-    add(article,'h4',heading)
-    const sides=add(article,'div','')
-    sides.className='sides'
-    for(const [name,lines] of [['В редакторе',part.local],[source==='диск'?'На диске':'В Polygon',part.other]] as const) {
-      const col=add(sides,'div','')
-      add(col,'small',name)
-      add(col,'pre',lines.length?lines.map(s=>s||'⟨пустая строка⟩').join('\n'):'⟨удалено⟩')
+    add(article,'small','Больше 1500 строк. Выберите раздел целиком или отредактируйте его.')
+  const view=add(article,'div','')
+  view.className='unified'
+  add(view,'div','− В редакторе     + Результат · выберите вариант каждого конфликта').className='diffTitle'
+  const disk=source==='диск'
+  function editor(parent:HTMLElement,value:string,name:string){
+    const area=add(parent,'textarea','')
+    area.setAttribute('aria-label',label+' · '+name)
+    area.value=value
+    area.rows=1
+    area.spellcheck=false
+    return area
+  }
+  for(const [index,part] of parts.entries()){
+    if(Array.isArray(part)){
+      const area=editor(view,part.join('\n'),'Общий текст '+(index+1))
+      area.className='context'
+      area.oninput=()=>{area.dataset.manual=key+'@'+index}
+      continue
     }
-    const select=add(article,'select','')
-    controls.set(part.id,select)
-    select.dataset.key=part.id
-    select.setAttribute('aria-label',labels[key]+' · '+heading)
-    select.add(new Option(part.line?'Выберите версию фрагмента':'Выберите версию поля целиком',''))
-    select.add(new Option('Оставить мой вариант','local'))
-    select.add(new Option('Взять вариант из источника «'+source+'»','other'))
-    select.onchange=updatePreview
+    const heading=part.line?'Строка '+part.line+' общей версии':'Поле целиком'
+    add(view,'small',heading).className='diffTitle'
+    const old=add(view,'div','')
+    old.className='minus'
+    add(old,'span','−')
+    add(old,'span',part.local.length?part.local.join('\n')||'⟨пустая строка⟩':'⟨удалено⟩')
+    const result=add(view,'div','')
+    result.className='plus'
+    add(result,'span','+')
+    const area=editor(result,part.other.join('\n'),heading)
+    area.placeholder=part.other.length?'⟨пустая строка⟩':'⟨удалено⟩'
+    area.readOnly=typeof local==='number'
+    const actions=add(view,'div','')
+    actions.className='resolution'
+    actions.dataset.key=part.id
+    const hint=add(actions,'small',disk?'Показан текст с диска':'Показан вариант Polygon')
+    let manual:string|undefined
+    const select=(side:'local'|'other'|'manual')=>{
+      actions.dataset.choice=side
+      for(const button of actions.querySelectorAll('button'))
+        button.setAttribute('aria-pressed',String(button.value===side))
+      if(side==='manual'){
+        area.dataset.manual=part.id
+        manual=area.value
+        area.placeholder='⟨пустая строка⟩'
+        hint.textContent='Свой текст'
+      } else {
+        delete area.dataset.manual
+        area.value=part[side].join('\n')
+        area.placeholder=part[side].length?'⟨пустая строка⟩':'⟨удалено⟩'
+        hint.textContent=side==='local'?'Свой вариант':disk?'С диска':'Из Polygon'
+      }
+    }
+    area.oninput=()=>select('manual')
+    for(const [side,title] of [['local','Оставить своё'],['other',disk?'Взять с диска':'Взять из Polygon'],['manual','Править вручную']] as const){
+      if(side==='manual'&&area.readOnly) continue
+      const button=add(actions,'button',title)
+      button.value=side
+      button.setAttribute('aria-pressed','false')
+      button.onclick=()=>{
+        if(side==='manual'){
+          if(manual!==undefined) area.value=manual
+          area.focus()
+        }
+        select(side)
+      }
+    }
   }
-  add(article,'h4','Предпросмотр результата')
-  const preview=add(article,'pre','')
-  preview.className='merged'
-  function updatePreview() {
-    preview.textContent=parts.flatMap(part=>{
-      if(Array.isArray(part)) return part
-      const side=controls.get(part.id)!.value
-      return side==='local'||side==='other'?part[side]:['⟨выберите вариант⟩']
-    }).join('\n')||'⟨пусто⟩'
-  }
-  updatePreview()
 }
 
 function languageGroup(parent:HTMLElement,id:string,title:string,rows:import('./languageSync').LanguageChange[],selectable=false){
@@ -91,21 +145,26 @@ function languageGroup(parent:HTMLElement,id:string,title:string,rows:import('./
     renderLines(row,item.lines)
   }
 }
+function comparisonTitle(){
+  return accessMode==='receive'?'Получить изменения из Polygon':
+    accessMode==='send'?'Отправить изменения в Polygon':'Сравнение с Polygon'
+}
 function overview() {
   details.hidden=false
   impact.replaceChildren()
   impact.hidden=true
   notice('')
-  panelActions('Сравнение с Polygon',reviewButtons)
+  panelActions(comparisonTitle(),reviewButtons)
 }
 byId('back').onclick=overview
 
 function comparison(plan:Extract<Reply,{kind:'comparison'}>) {
-  const {remote,origins,conflicts,sync}=plan
-  reviewButtons=sync.pull?['reviewPull']:sync.push?['reviewPush']:[]
-  if(remote.modified===true&&!sync.blocked&&!sync.pull&&sync.baseRevision===remote.revision)
+  const {remote,origins,conflicts,sync,actions}=plan
+  const receive=accessMode==='receive',selectable=sync.push&&!receive
+  reviewButtons=sync.pull?['reviewPull']:selectable?['reviewPush']:[]
+  if(actions.commit&&!receive)
     reviewButtons.push('commit')
-  showPanel('Сравнение с Polygon',[])
+  showPanel(comparisonTitle(),[])
   overview()
   const rev=(n:number|null)=>n!==null&&Number.isSafeInteger(n)&&n>=0?'r'+n:'неизвестна'
   const summary=add(details,'div','')
@@ -114,14 +173,14 @@ function comparison(plan:Extract<Reply,{kind:'comparison'}>) {
   add(summary,'div','Последняя ревизия '+rev(remote.revision)+' · Рабочая копия '+rev(remote.working)+
     (remote.modified?' · Есть правки в черновике':''))
   add(summary,'div','Общая ревизия '+rev(sync.baseRevision)+' · '+sync.status)
-  if(sync.baseRevision!==null&&remote.access==='OWNER'&&remote.working===remote.revision){
+  if(actions.compareTests){
     const button=add(details,'button','Сравнить тесты и ответы')
     button.id='compareTests'
     button.onclick=()=>run('compareTests')
     testButton(details,'Сопоставить номера вручную',()=>run('mapTests'),'mapTests')
     add(details,'small','Чтение входов, ответов и групп tests из рабочей копии. Для большого набора потребуется время.')
   }
-  if(!sync.blocked&&!sync.pull&&sync.baseRevision===remote.revision&&remote.access==='OWNER'){
+  if(actions.addTest&&!receive){
     const button=add(details,'button','Проверить новый тест и группу')
     button.id='reviewTest'
     button.onclick=()=>run('reviewTest')
@@ -130,29 +189,27 @@ function comparison(plan:Extract<Reply,{kind:'comparison'}>) {
   if(sync.blocked) add(details,'p','Push недоступен. '+sync.blocked).className='blocked'
   if(reviewButtons.includes('commit')) add(details,'p','Коммит создаст ревизию из всей рабочей копии на сайте без email-уведомлений. Локальные правки не отправятся.')
   if(sync.pull) add(details,'p','Pull объединит версии в локальной папке. Для отправки своих правок сравните задачу ещё раз после Pull.')
-  if(sync.push) add(details,'p','Отметьте поля для отправки в черновик Polygon. Остальные правки сохранятся только в локальной папке.')
+  if(receive&&!sync.pull&&!sync.blocked) add(details,'p','Новых изменений условия для получения нет.')
+  if(selectable) add(details,'p','Отметьте поля для отправки в черновик Polygon. Остальные правки сохранятся только в локальной папке.')
   if(origins) {
     add(details,'small','Обе стороны сравниваются с последней общей версией. Минус означает удаление, плюс — добавление.')
-    group(details,'mine','Твои правки',origins.mine,sync.push)
-    group(details,'theirs','Правки в Polygon',origins.theirs)
+    const separate=(rows:Delta)=>rows.filter(r=>!conflicts.some(c=>c.key===r.key))
+    const mine=separate(origins.mine),theirs=separate(origins.theirs)
+    if(mine.length||!conflicts.length) group(details,'mine','Мои правки',mine,selectable)
+    if(theirs.length||!conflicts.length) group(details,'theirs','Правки в Polygon',theirs)
   } else add(details,'p','Нет общей версии. '+plan.bindingReason+' Выберите вариант для каждого различия. Pull свяжет папку с этим ключом и ID.').className='blocked'
   const changes=plan.translations
   if(changes){
-    languageGroup(details,'languageMine','Мои переводы и разделы',changes.mine,sync.push)
-    languageGroup(details,'languageTheirs','Разделы в Polygon',changes.theirs)
+    languageGroup(details,'languageMine','Мои переводы и разделы',changes.mine.filter(r=>!changes.conflicts.some(c=>c.id===r.id)),selectable)
+    languageGroup(details,'languageTheirs','Разделы в Polygon',changes.theirs.filter(r=>!changes.conflicts.some(c=>c.id===r.id)))
+    if(conflicts.length||changes.conflicts.length) add(details,'h3','Конфликты · '+(conflicts.length+changes.conflicts.length))
     for(const entry of changes.conflicts){
       const row=add(details,'article','')
       add(row,'b',entry.lang+' · '+labels[entry.key])
       const mine=changes.mine.find(x=>x.id===entry.id)!
-      add(row,'pre','Мой вариант\n'+mine.value+'\n\nPolygon\n'+entry.value)
-      const select=add(row,'select','')
-      select.dataset.key=entry.id
-      select.add(new Option('Выберите вариант',''))
-      select.add(new Option('Оставить мой','local'))
-      select.add(new Option('Взять из Polygon','other'))
+      choice(row,entry.id,'Polygon',mine.value,entry.value,undefined,false)
     }
   }
-  add(details,'h3','Конфликты · '+(conflicts.length+(changes?.conflicts.length??0)))
   for(const {key,local,other,fragments} of conflicts) {
     const article=add(details,'article','')
     add(article,'b',labels[key])
@@ -194,10 +251,11 @@ function showTestMapping(plan:Extract<Reply,{kind:'testMapping'}>){
 
 function showSetComparison(plan:Extract<Reply,{kind:'setComparison'}>){
   const {remote,mine,theirs,conflicts}=plan
-  const canPull=theirs.length>0||plan.baseRevision!==remote.revision
+  const {canPull}=plan
+  const receive=accessMode==='receive'
   const buttons=['returnToComparison']
   if(canPull) buttons.push('pullTests')
-  if(plan.updates.length) buttons.push('reviewUpdates')
+  if(plan.updates.length&&!receive) buttons.push('reviewUpdates')
   const title='Тесты и группы · Polygon'
   showPanel(title,buttons)
   if(plan.notice) add(details,'p',plan.notice).className='blocked'
@@ -210,7 +268,7 @@ function showSetComparison(plan:Extract<Reply,{kind:'setComparison'}>){
     for(const line of lines) add(details,'p',line)
   }
   if(!mine.length&&!theirs.length) add(details,'p','Тесты и группы совпадают.')
-  if(plan.updates.length){
+  if(plan.updates.length&&!receive){
     add(details,'h3','Push в черновик')
     add(details,'p',plan.notice?'Отметьте оставшиеся правки для повторной проверки.':'Отметьте тесты и группы для отправки. Остальные изменения останутся в папке.')
     const list=add(details,'div','')
@@ -239,6 +297,10 @@ function showSetComparison(plan:Extract<Reply,{kind:'setComparison'}>){
         const article=add(impact,'article','')
         add(article,'b',entry.label)
         add(article,'pre',entry.detail)
+        if(entry.lines){
+          add(article,'small','− В Polygon · + Будет в черновике')
+          renderLines(article,entry.lines)
+        }
       }
       byId('backToUpdates').focus()
     }
@@ -250,6 +312,8 @@ function showSetComparison(plan:Extract<Reply,{kind:'setComparison'}>){
       panelActions(title,buttons)
       byId('reviewUpdates').focus()
     }
+  } else if(!canPull&&receive&&mine.length){
+    add(details,'p','Новых правок набора для получения нет. Отправка доступна через «Отправить изменения».')
   } else if(!canPull&&mine.length){
     add(details,'p','Нет доступных правок для Push. Проверьте порядок, группы и наличие .a. Для удаления проверьте оставшиеся пары и состав групп.')
   }
@@ -300,7 +364,7 @@ function showImpact(plan:Extract<Reply,{kind:'impact'}>) {
   add(impact,'div',details.querySelector('.remote b')!.textContent!).className='remote'
   if(push) {
     add(impact,'p','Push отправит только отмеченные поля и связанные изображения. '+
-      (plan.canPushCommit?'«Push и коммит» после проверки создаст ревизию без email-уведомлений.':
+      (plan.canPushCommit?'«Отправить и создать ревизию» после проверки создаст ревизию без email-уведомлений.':
         'В Polygon уже есть черновик. Для коммита всей рабочей копии откройте сравнение после отправки.'))
     if(plan.packages?.length) add(impact,'p','Пакеты PDF: '+plan.packages.join(', ')+'. Проверьте их в Files → statements.ftl. Push не изменяет шаблон.')
     if(plan.images.length) add(impact,'p','Изображения для проверки и загрузки: '+plan.images.join(', '))

@@ -428,3 +428,60 @@ test('PD-35 синхронный сбой транспорта сохраняе�
     return true
   })
 })
+
+test('PD-52 · ручная правка фрагмента и контекста в общем ядре',()=>{
+  const m=mergeFields(base,{...base,legend:'one\nmine\nthree\n'},{...base,legend:'one\nremote\nthree\n'})
+  const id=m.fragments.legend.find(p=>p.id).id
+  assert.equal(resolveFields(m,{[id]:{text:'свой\nвариант'},'legend@0':{text:'начало'}}).legend,'начало\nсвой\nвариант\nthree\n')
+  assert.throws(()=>resolveFields(m,{[id]:{text:3}}))
+  assert.throws(()=>resolveFields(mergeFields(null,base,{...base,timeLimitMs:2}),{timeLimitMs:{text:'0'}}))
+})
+
+test('PD-52 · статус различает базу, правки IDE и сохранение на диск без сети',async t=>{
+  const {projectStatus}=require('../dist/projectStatus')
+  const dir=await temp(t),root=path.join(dir,'task'),store=new Storage(path.join(dir,'profile'))
+  const p=await createProject(root,{...base,examples:[]})
+  await store.bind(root,'key/123',base,7)
+  const first=await projectStatus(p,store)
+  assert.equal(first.statement,false)
+  await fs.writeFile(path.join(root,'statement/ru/legend.tex'),'Из IDE')
+  const external=await projectStatus(p,store)
+  assert.equal(external.diskChanged,true)
+  assert.equal(external.statement,true)
+  const latest=await openProject(root)
+  const status=await projectStatus(latest,store)
+  assert.equal(status.diskChanged,false)
+  assert.equal(status.statement,true)
+  assert.equal(status.id,'123')
+  assert.equal((await store.common(root,'key/123')).data.legend,base.legend)
+})
+
+test('PD-52 · построчный просмотр входа ограничен по размеру и проверяет обе версии',async t=>{
+  const {inputDiff}=require('../dist/testUpdate')
+  const {hash}=require('../dist/versions')
+  const dir=await temp(t)
+  const preview=async (left,right,digest=hash(right))=>{
+    const paths=[path.join(dir,'server'),path.join(dir,'disk')]
+    await fs.writeFile(paths[0],left)
+    await fs.writeFile(paths[1],right)
+    return inputDiff(paths[0],hash(left),paths[1],digest)
+  }
+  const lines=await preview('a\nb\n','a\nc\n')
+  assert.deepEqual(lines.map(l=>l.value),['a\n','b\n','c\n'])
+  assert.equal(await preview('a','b'.repeat(65537)),undefined)
+  assert.equal(await preview('a','b\0'),undefined)
+  assert.equal(await preview('a','b',hash('c')),undefined)
+})
+
+test('PD-52 · ядро ограничивает действия правами, ревизией и состоянием рабочей копии',()=>{
+  const {syncStatus,syncActions}=require('../dist/polygon')
+  const common={data:base,revision:7}
+  const owner={working:7,revision:7,access:'OWNER',data:base,modified:true}
+  function allowed(remote){
+    return syncActions(syncStatus(common,base,remote),remote)
+  }
+  assert.deepEqual(allowed(owner),{compareTests:true,addTest:true,commit:true})
+  assert.deepEqual(allowed({...owner,access:'READ'}),{compareTests:false,addTest:false,commit:false})
+  assert.deepEqual(allowed({...owner,working:6}),{compareTests:false,addTest:false,commit:false})
+  assert.deepEqual(allowed({...owner,data:{...base,title:'IDE'}}),{compareTests:true,addTest:false,commit:false})
+})

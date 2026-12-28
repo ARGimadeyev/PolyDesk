@@ -22,3 +22,20 @@ exports.launch = async function launch(sharedProfile) {
     if(!sharedProfile) await fs.rm(profile, {recursive:true, force:true, maxRetries:3})
   }}
 }
+
+// Exercise the real menu path, including the keyboard-accessible popovers.
+exports.command = async function command(page,id) {
+  const click = key => page.locator('#'+key).click()
+  if(['new','drafts','sample','open','zip','transfer'].includes(id)){
+    if(!await page.locator('#catalogBar').isVisible()) await click('tasks')
+    if(!['new','drafts'].includes(id)) await click('addTask')
+  }
+  if(['copy','export','disk','stash'].includes(id)) await click('more')
+  if(['testHistory','resetTests','openTestFolder'].includes(id)) await click('testOptions')
+  if(id==='cloud') await click('settings')
+  await click(id)
+}
+
+exports.capture = async function capture(page,name){
+  if(process.env.POLYDESK_SHOTS) await page.screenshot({path:path.join(process.env.POLYDESK_SHOTS,name+'.png'),scale:'css'})
+}

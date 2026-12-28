@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
-const {launch} = require('./launch.cjs')
+const {launch,command} = require('./launch.cjs')
 async function run() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(),'Окно PolyDesk '))
   const sample = path.join(root,'Сумма чисел')
@@ -17,15 +17,15 @@ async function run() {
   },index)
   const button = async id => {
     if(id==='open'&&!(await page.locator('#panel').isVisible())) await page.locator('#tasks').click()
-    await page.locator('#'+id).click()
+    await command(page,id)
   }
   const field = id => page.locator('#'+id)
   const ready = () => page.locator('#tasks:enabled').waitFor()
   try {
     await page.context().setOffline(true)
     assert.equal(await page.locator('aside #open,aside #zip,.mode').count(),0)
-    assert.equal(await page.locator('aside button').last().getAttribute('id'),'cloud')
-    const brand=page.locator('.brand')
+    assert.equal(await page.locator('aside button').last().getAttribute('id'),'settings')
+    const brand=page.locator('aside .brand')
     assert.equal(await brand.textContent(),'PolyDesk')
     assert.ok(await brand.evaluate(el => {
       const icon=el.querySelector('img')
@@ -33,8 +33,8 @@ async function run() {
     }), 'В редакторе нужен локальный квадратный значок PolyDesk')
 
     const color=(id,property)=>field(id).evaluate((el,p)=>getComputedStyle(el)[p],property)
-    assert.equal(await color('statement','backgroundColor'),'rgb(221, 238, 255)')
-    assert.equal(await color('legend','color'),'rgb(68, 95, 157)')
+    assert.equal(await color('statement','backgroundColor'),'rgb(63, 85, 200)')
+    assert.equal(await color('legend','color'),'rgb(56, 74, 177)')
     await field('title').fill('Новая задача')
     await pick(null)
     await button('open')
@@ -114,7 +114,7 @@ async function run() {
     const samples=async()=>JSON.parse(await fs.readFile(path.join(copied,'problem.json'))).examples
     assert.deepEqual(await samples(),[{input:' 1\n',output:' 2\n'}])
     await page.getByLabel('Вывод 1',{exact:true}).fill('3')
-    await page.getByText('Сохранено',{exact:true}).waitFor()
+    await page.getByText('Сохранено на диске',{exact:true}).waitFor()
     assert.deepEqual(await samples(),[{input:' 1\n',output:'3'}])
     await button('statement')
     await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].setSize(780,545))
@@ -137,7 +137,7 @@ async function restartExamples(){
       const {app,page,errors,close}=await launch(profile)
       try {
         await app.evaluate(({dialog},dir)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[dir]})},root)
-        const click=async id=>{await page.locator('#'+id).click();await page.locator('#tasks:enabled').waitFor()}
+        const click=async id=>{await command(page,id);await page.locator('#tasks:enabled').waitFor()}
         await click('tasks')
         await click('open')
         await click('examples')

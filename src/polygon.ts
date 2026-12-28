@@ -276,6 +276,12 @@ export function syncStatus(base:{data:Fields;revision:number|null}|null,local:Fi
     pull:!stale && (!base||!!incoming),push:!blocked && !!localChanges && !incoming}
 }
 
+export function syncActions(sync:ReturnType<typeof syncStatus>,remote:Remote){
+  const current=!sync.pull&&!sync.blocked&&sync.baseRevision===remote.revision
+  const compareTests=sync.baseRevision!==null&&remote.access==='OWNER'&&remote.working===remote.revision
+  return {compareTests,addTest:current&&compareTests,commit:current&&remote.modified===true}
+}
+
 export function sameRemote(a:Remote,b:Remote) {
   return a.id===b.id && a.owner===b.owner && a.name===b.name && a.revision===b.revision &&
     a.working===b.working && a.modified===b.modified && a.access===b.access &&

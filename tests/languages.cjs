@@ -2,14 +2,14 @@ const assert=require('node:assert/strict')
 const fs=require('node:fs/promises')
 const os=require('node:os')
 const path=require('node:path')
-const {launch}=require('./launch.cjs')
+const {launch,command}=require('./launch.cjs')
 const {readArchive}=require('../dist/archive')
 async function test(){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'PolyDesk перевод '))
   const {app,page,close,errors,tasks}=await launch()
   const out=path.join(tasks,'Сумма.zip')
   const at=id=>page.locator('#'+id)
-  const click=async id=>{await at(id).click();await at('tasks:enabled').waitFor()}
+  const click=async id=>{await command(page,id);await at('tasks:enabled').waitFor()}
   try {
     await app.evaluate(({dialog},{dir,out})=>{
       dialog.showOpenDialog=async()=>({canceled:false,filePaths:[dir]})

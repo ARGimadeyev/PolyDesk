@@ -9,7 +9,7 @@ import {isDeepStrictEqual as equal} from 'node:util'
 import {GroupsDisabledError,polygonFailures,withFailures,type Polygon,type Remote} from './polygon'
 import type {Project} from './project'
 import {checkOwner} from './testPush'
-import {updates,prepareUpdate,selectedUpdates,validateBatch,type Update} from './testUpdate'
+import {inputDiff,updates,prepareUpdate,selectedUpdates,validateBatch,type Update} from './testUpdate'
 import {parseJudging} from './testFiles'
 import {parseTestSet} from './testGroups'
 import {readTestState,sheetXml,type TestSheet} from './testEditor'
@@ -576,7 +576,8 @@ export async function compareSet(api:Api,p:Project,remote:Remote,base:TestSnapsh
       throw withFailures(Error(notice+' Не удалось обновить сравнение. '+(failureText(error)||'Сравните заново.')),e,error)
     }
   }
-  return {...result,remote,baseRevision:base.revision,notice}
+  return {...result,remote,baseRevision:base.revision,notice,
+    canPull:result.theirs.length>0||base.revision!==remote.revision}
 }
 
 async function compareCurrent(api:Api,p:Project,remote:Remote,base:TestSnapshot,apply?:ApplySet,mapping?:MappingPlan){
@@ -620,8 +621,22 @@ async function compareCurrent(api:Api,p:Project,remote:Remote,base:TestSnapshot,
       const pair=samplePairs.get(row.id)
       if(pair) change.detail+='\nВ условии · ввод '+JSON.stringify(pair.input)+' · вывод '+JSON.stringify(pair.output)
     }
-    const options=[...changes,...deletes].map(({key,label,detail})=>({key,label,detail}))
-    if(!apply) return {revision,...report,updates:options}
+    if(!apply){
+      const options:Update[]=[]
+      let previews=8
+      for(const change of [...changes,...deletes]){
+        const {key,label,detail}=change
+        const option:Update={key,label,detail}
+        if('input' in change&&change.input){
+          const id=change.input
+          if(previews-- > 0) option.lines=await inputDiff(join(tmp,'tests',id),server.files.get(id)!,
+            join(p.root,'tests',id),disk.files.get(id)!)
+          if(!option.lines) option.detail+='\nТекстовый просмотр недоступен. Сверьте хеши перед отправкой.'
+        }
+        options.push(option)
+      }
+      return {revision,...report,updates:options}
+    }
     if(apply.update!==undefined){
       if(deletes.length) await deleteTests(api,p,remote,base,apply,state,server,selectedUpdates(deletes,apply.update),width,tmp)
       else await pushSet(api,p,remote,base,apply,state,disk.files,server,changes,width,tmp)

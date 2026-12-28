@@ -2,13 +2,14 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <title>PolyDesk</title>
   <link rel="stylesheet" href="style.css">
   <script defer src="../dist/examples.js"></script>
   <script defer src="../dist/inserts.js"></script>
   <script defer src="../dist/languages.js"></script>
   <script defer src="../dist/groups.js"></script>
+  <script defer src="../dist/navigation.js"></script>
   <script defer src="../dist/editor.js"></script>
   <script defer src="../dist/comparison.js"></script>
 </head>
@@ -32,46 +33,67 @@
   <aside>
     <div class="brand"><img src="polydesk.png" width="38" height="38" alt=""><span>Poly<span class="suffix">Desk</span></span></div>
     <button id="tasks"><svg><use href="#folder"/></svg>Задачи</button>
-    <button id="new"><svg><use href="#plus"/></svg>Создать задачу</button>
-    <button id="export" title="Экспорт исходников задачи"><svg><use href="#archiveIcon"/></svg>Экспорт ZIP</button>
-    <button id="copy"><svg><use href="#copyIcon"/></svg>Сохранить копию</button>
     <hr>
-    <div class="label">Задача</div>
+    <div class="label">Текущая задача</div>
     <button id="statement" class="selected"><svg><use href="#page"/></svg>Условие</button>
-    <button id="preview"><svg><use href="#book"/></svg>Предпросмотр</button>
-    <button id="examples"><svg><use href="#code"/></svg>Примеры <span id="count">0</span></button>
     <button id="tests"><svg><use href="#code"/></svg>Тесты</button>
     <button id="history"><svg><use href="#historyIcon"/></svg>История</button>
-    <button id="disk"><svg><use href="#mergeIcon"/></svg>Сравнить с диском</button>
+    <hr>
+    <div class="label">Polygon <span id="boundId"></span></div>
+    <button id="compareServer"><svg><use href="#mergeIcon"/></svg>Сравнить с Polygon</button>
+    <button id="receive"><span aria-hidden="true">↓</span>Получить изменения</button>
+    <button id="send"><span aria-hidden="true">↑</span>Отправить изменения</button>
+    <small id="serverStatus" role="status">Сначала сохраните задачу</small>
     <div class="spacer"></div>
-    <button id="drafts"><svg><use href="#page"/></svg>Черновики</button>
-    <button id="sample"><svg><use href="#book"/></svg>Открыть образец</button>
+    <hr>
+    <button id="settings" popovertarget="settingsMenu">Настройки <small id="themeName"></small></button>
+  </aside>
+  <div id="settingsMenu" class="menu" popover>
+    <h2>Настройки</h2>
+    <fieldset><legend>Тема оформления</legend>
+      <label><input type="radio" name="theme" value="system"><span></span>Как в системе</label>
+      <label><input type="radio" name="theme" value="light"><span></span>Светлая</label>
+      <label><input type="radio" name="theme" value="dark"><span></span>Тёмная</label>
+    </fieldset>
     <hr>
     <button id="cloud"><svg><use href="#cloudIcon"/></svg>Polygon API</button>
-  </aside>
+  </div>
   <main>
     <header>
-      <svg><use href="#folder"/></svg><strong id="location">Новая задача</strong>
-      <div class="spacer"></div><span id="status" role="status">Черновик</span>
-      <button id="save" class="primary" disabled><svg><use href="#saveIcon"/></svg>Сохранить</button>
+      <input id="title" placeholder="Название задачи" aria-label="Название задачи" autocomplete="off" autofocus>
+      <span id="status" role="status">Черновик</span>
+      <button id="save" disabled><svg><use href="#saveIcon"/></svg>Сохранить</button>
+      <button id="more" popovertarget="taskMenu">Ещё ▾</button>
+      <div id="taskMenu" class="menu" popover>
+        <small id="location">Новая задача</small>
+        <button id="disk"><svg><use href="#mergeIcon"/></svg>Сравнить с диском</button>
+        <button id="stash"><svg><use href="#page"/></svg>Сохранить черновик</button>
+        <button id="copy"><svg><use href="#copyIcon"/></svg>Сохранить копию…</button>
+        <button id="export"><svg><use href="#archiveIcon"/></svg>Экспорт ZIP</button>
+      </div>
     </header>
     <div id="alert" role="alert" hidden><span></span><button aria-label="Закрыть сообщение">×</button></div>
+    <div id="localStatus" hidden><span role="status"></span><button id="inspectLocal">Сравнить</button></div>
     <section id="statementPage">
-      <input id="title" placeholder="Название задачи" aria-label="Название задачи" autocomplete="off" autofocus>
       <div class="limits">
-        <label><svg><use href="#watch"/></svg>Время<input id="time" type="number" min="1" value="1000" aria-label="Время в миллисекундах">мс</label>
-        <label><svg><use href="#chip"/></svg>Память<input id="memory" type="number" min="1" value="256" aria-label="Память в мегабайтах">МБ</label>
+        <h1>Условие</h1>
+        <div id="limits">
+          <label><svg><use href="#watch"/></svg><input id="time" type="number" min="1" value="1000" aria-label="Время в миллисекундах">мс</label>
+          <label><svg><use href="#chip"/></svg><input id="memory" type="number" min="1" value="256" aria-label="Память в мегабайтах">МБ</label>
+        </div>
         <select id="language" aria-label="Язык условия"><option value="russian">Русский</option><option value="+">Добавить язык…</option></select>
+        <button id="preview" class="primary"><svg><use href="#book"/></svg>Просмотр PDF</button>
       </div>
       <div id="editor">
         <nav>
-          <button id="legend" class="selected">Условие</button>
+          <button id="legend" class="selected">Текст</button>
           <button id="input">Входные данные</button>
           <button id="output">Выходные данные</button>
           <span class="optionalTab"><button id="notes" hidden>Примечание</button><button class="remove" id="remove-notes" aria-label="Удалить раздел «Примечание»" title="Удалить раздел">×</button></span>
           <span class="optionalTab"><button id="scoring" hidden>Система оценки</button><button class="remove" id="remove-scoring" aria-label="Удалить раздел «Система оценки»" title="Удалить раздел">×</button></span>
           <span class="optionalTab"><button id="interaction" hidden>Взаимодействие</button><button class="remove" id="remove-interaction" aria-label="Удалить раздел «Взаимодействие»" title="Удалить раздел">×</button></span>
           <span class="optionalTab"><button id="tutorial" hidden>Разбор</button><button class="remove" id="remove-tutorial" aria-label="Удалить раздел «Разбор»" title="Удалить раздел">×</button></span>
+          <button id="examples">Примеры <span id="count">0</span></button>
           <button id="insert" aria-label="Добавить раздел" title="Добавить раздел" popovertarget="insertMenu"><svg><use href="#plus"/></svg></button>
         </nav>
         <div id="insertMenu" popover>
@@ -87,11 +109,11 @@
             <button id="table"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M9 10v10M15 10v10"/></svg>Таблица…</button>
             <button id="texPackages"><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3zM7 8h10M12 8v8M9 16h6"/></svg>Пакеты LaTeX…</button>
           </div>
-          <footer><button id="inlineInsert" aria-label="Вставка и пакеты LaTeX" title="Вставка и пакеты LaTeX" popovertarget="inlineMenu"><svg><use href="#plus"/></svg></button><span id="filename">legend.tex</span><span id="readonly" hidden>Только чтение</span><div class="spacer"></div><span id="length"></span></footer>
+          <footer><button id="inlineInsert" aria-label="Вставка и пакеты LaTeX" title="Вставка и пакеты LaTeX" popovertarget="inlineMenu"><svg><use href="#plus"/></svg>Вставка</button><span id="filename">legend.tex</span><span id="readonly" hidden>Только чтение</span><div class="spacer"></div><span id="length"></span></footer>
         </div>
       </div>
       <div id="samples" hidden>
-        <div class="examplesTop"><h2>Примеры</h2><button id="addExample"><svg><use href="#plus"/></svg>Добавить пример</button></div>
+        <div class="examplesTop"><h2>Примеры</h2><button id="toStatement">К тексту</button><button id="toTests">К тестам</button><button id="addExample"><svg><use href="#plus"/></svg>Добавить пример</button></div>
         <p>Порядок пар соответствует отметкам «Пример» в тестах. Для обмена сохраните правки и сравните набор с Polygon.</p>
         <div id="pairs"></div>
       </div>
@@ -99,47 +121,59 @@
     <section id="testPage" aria-label="Тесты" hidden></section>
   </main>
   <dialog id="panel" aria-labelledby="heading">
+    <div id="catalogBar" hidden>
+      <div class="brand"><img src="polydesk.png" width="38" height="38" alt=""><span>Poly<span class="suffix">Desk</span></span></div>
+      <h2>Задачи</h2>
+      <button id="new" class="primary"><svg><use href="#plus"/></svg>Создать задачу</button>
+      <button id="addTask" popovertarget="addMenu"><svg><use href="#folder"/></svg>Добавить задачу ▾</button>
+      <div id="addMenu" class="menu" popover>
+        <button id="transfer"><svg><use href="#cloudIcon"/></svg>Импорт из Polygon…</button>
+        <button id="zip"><svg><use href="#archiveIcon"/></svg>Импорт ZIP…</button>
+        <button id="open"><svg><use href="#folder"/></svg>Открыть папку…</button>
+        <button id="sample"><svg><use href="#book"/></svg>Открыть образец</button>
+      </div>
+      <hr>
+      <button id="drafts"><svg><use href="#page"/></svg>Черновики</button>
+      <button id="chooseFolder">Выбрать папку</button>
+      <div class="spacer"></div>
+      <button id="toEditor">← К редактору</button>
+    </div>
     <div class="panelTop"><h2 id="heading"></h2><button id="dismiss" aria-label="Закрыть">×</button></div>
     <div class="scroll">
       <div id="auth" hidden>
         <p>Ключ и секрет действуют до закрытия приложения. Их можно запомнить с защитой ОС. PIN не сохраняется.</p>
-        <label>ID задачи<input id="problemId" inputmode="numeric" placeholder="Например, 12345"></label>
+        <label class="target">ID задачи<input id="problemId" inputmode="numeric" placeholder="Например, 12345"></label>
         <label>Ключ API<input id="key" type="password" autocomplete="off"></label>
         <label>Секрет API<input id="secret" type="password" autocomplete="off"></label>
-        <label>PIN задачи<input id="pin" type="password" autocomplete="off" placeholder="Если требуется"></label>
+        <label class="target">PIN задачи<input id="pin" type="password" autocomplete="off" placeholder="Если требуется"></label>
         <div class="keyActions">
           <button id="remember">Запомнить доступ</button>
           <button id="forget">Забыть ключ</button>
         </div>
-        <p>Импорт по ID загружает задачу вместе с тестами. Нужен полный пакет текущей ревизии без более новых правок в черновике.</p>
-        <p>Можно выбрать переводы, разделы и лимиты для Push. Владелец может сравнить тесты, группы и примеры. Удаление требует отдельного подтверждения. Ответы .a и решения не отправляются. Чтение через API может создать вашу рабочую копию на сайте.</p>
+        <p id="importHint">Импорт по ID загружает задачу вместе с тестами. Нужен полный пакет текущей ревизии без более новых правок в черновике.</p>
+        <p id="syncHint">Можно выбрать переводы, разделы и лимиты для Push. Владелец может сравнить тесты, группы и примеры. Удаление требует отдельного подтверждения. Ответы .a и решения не отправляются. Чтение через API может создать вашу рабочую копию на сайте.</p>
       </div>
       <div id="details"></div>
       <div id="impact" hidden></div>
       <div id="problemError" role="alert"></div>
     </div>
     <div class="actions">
-      <button id="open"><svg><use href="#folder"/></svg>Открыть папку</button>
-      <button id="zip"><svg><use href="#archiveIcon"/></svg>Импорт ZIP</button>
-      <button id="transfer" class="primary">Импорт из Polygon</button>
-      <button id="chooseFolder">Выбрать рабочую папку</button>
-      <button id="stash">Сохранить черновик задачи</button>
       <button id="package">ZIP с тестами</button>
       <button id="download">Импорт по ID</button>
       <button id="polygon" class="primary">Сравнить с Polygon</button>
       <button id="back">← К сравнению</button>
-      <button id="reviewPull">Проверить Pull</button>
+      <button id="reviewPull">Проверить получение</button>
       <button id="commit">Коммит черновика</button>
-      <button id="reviewPush" class="primary">Проверить Push</button>
+      <button id="reviewPush" class="primary">Проверить отправку</button>
       <button id="returnToComparison">← К сравнению</button>
       <button id="reviewUpdates" class="primary" disabled>Проверить выбор</button>
       <button id="backToUpdates">← К выбору</button>
       <button id="updateTests" class="primary">Отправить в черновик</button>
-      <button id="pullTests" class="primary">Pull набора в папку</button>
+      <button id="pullTests" class="primary">Получить набор в папку</button>
       <button id="pushTest" class="primary">Добавить в черновик</button>
-      <button id="accept">Применить локально</button>
-      <button id="push">Push в черновик Polygon</button>
-      <button id="pushCommit" class="primary">Push и коммит</button>
+      <button id="accept" class="primary">Применить локально</button>
+      <button id="push" class="primary">Отправить в черновик</button>
+      <button id="pushCommit">Отправить и создать ревизию</button>
     </div>
   </dialog>
   <dialog id="saveError" aria-labelledby="saveErrorTitle" aria-describedby="saveErrorReason">

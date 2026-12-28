@@ -42,3 +42,16 @@ test('только выбранный разбор уходит на сайт, �
   other.translations.english.tutorial='Online'
   assert.equal(languageDiff(book,local,other).conflicts.length,1)
 })
+
+test('PD-52 · ручная правка перевода применяется только к спорному разделу',()=>{
+  const {incomingLanguages}=require('../dist/languageSync')
+  const mine=remoteBook({russian:ru,english:{...en,tutorial:'My proof'}})
+  const other=remoteBook({russian:ru,english:{...en,tutorial:'Online',legend:'Other'}})
+  const diff=languageDiff(book,mine,other)
+  assert.throws(()=>incomingLanguages(diff,{}),/выберите/i)
+  const choices={'english.tutorial':{text:'Manual'},'english.legend':{text:'Ignored'}}
+  const result=resolveLanguages(mine,incomingLanguages(diff,choices))
+  assert.equal(result.translations.english.tutorial,'Manual')
+  assert.equal(result.translations.english.legend,'Other')
+  assert.equal(other.translations.english.tutorial,'Online')
+})

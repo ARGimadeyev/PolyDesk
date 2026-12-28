@@ -8,6 +8,8 @@ interface Window {
   desk:{
     run(action:string,request:RequestData):Promise<Reply|{kind:'error';error:string}|undefined>
     preview(data:EditorProblem):Promise<string|undefined>
+    status():Promise<LocalStatus|{error:string}>
+    theme(value?:string):Promise<Theme>
     dirty(value:string):void
   }
 }
@@ -56,7 +58,7 @@ function update() {
   changed=edited
   statusText.className=testsDirty||changed?'edited':folderName?'saved':''
   statusText.textContent=testsDirty?'Тесты не сохранены':readOnly?'Только чтение':autoSaving?'Сохранение…':drafted?'Черновик сохранён':changed?'Есть изменения':
-    bundled?'Образец':folderName?'Сохранено':'Черновик'
+    bundled?'Образец':folderName?'Сохранено на диске':'Черновик'
   field('save').disabled=readOnly||pending||(!testsDirty&&!changed&&!bundled)
   field('copy').disabled=testsDirty||readOnly||pending||(!folderName&&!changed)
   for(const id of ['history','disk','polygon','tests']) field(id).disabled=pending||!linked()
@@ -64,6 +66,7 @@ function update() {
   field('polygon').disabled=pending||!linked()||primary()!=='russian'
   if(testsDirty) for(const id of ['tasks','cloud','new','sample','drafts','history','disk','polygon']) field(id).disabled=true
   else if(!pending) for(const id of ['tasks','cloud','new','sample','drafts']) field(id).disabled=false
+  navigationState()
   byId('length').textContent='Символов: '+textArea.value.length.toLocaleString('ru')
   document.title=(changed?'• ':'')+(d.title||'Новая задача')+' — PolyDesk'
 }
@@ -87,7 +90,8 @@ function showExamples(show:boolean) {
   byId('samples').hidden=!show
   byId('editor').hidden=show
   byId('examples').classList.toggle('selected',show)
-  byId('statement').classList.toggle('selected',!show)
+  byId('statement').classList.add('selected')
+  navigationState()
 }
 function add<K extends keyof HTMLElementTagNameMap>(parent:HTMLElement,tag:K,text:string) {
   const element=document.createElement(tag)
@@ -111,6 +115,7 @@ function schedule(){
     autoTimer=window.setTimeout(()=>{autoSaving=autosave(); update()},1800)
 }
 async function autosave(){
+  statusEpoch++
   try {
     // Rows can be added, changed or removed while the write is in flight.
     const rows=exampleRows.slice()
@@ -120,12 +125,14 @@ async function autosave(){
     if(reply?.kind==='error') throw Error(reply.error)
     if(reply?.kind==='state' && reply.data){
       base=reply.data
+      externalStatement=false
       rows.forEach((row,i)=>{row.source=i;row.extra=undefined})
       notice(reply.warning)
     }
   } catch(e) {autoFailed=true;notice(String(e))}
   finally {
     autoSaving=undefined
+    void checkLocal()
     update()
     schedule()
   }
@@ -138,6 +145,7 @@ function panelActions(title:string,buttons:string[]) {
 function showPanel(title:string,buttons:string[],auth=false) {
   clearTimeout(autoTimer)
   byId('problemError').textContent=''
+  byId('catalogBar').hidden=true
   byId('auth').hidden=!auth
   details.hidden=false
   details.replaceChildren()
@@ -145,24 +153,26 @@ function showPanel(title:string,buttons:string[],auth=false) {
   impact.replaceChildren()
   panelActions(title,buttons)
   if(!panel.open) panel.showModal()
+  else byId('dismiss').focus()
 }
 function cloud(access:Extract<Reply,{kind:'access'}>) {
-  showPanel('Подключение к Polygon',['package','download','polygon'],true)
+  const settings=accessMode==='settings',importing=accessMode==='import'
+  showPanel(settings?'Polygon API':importing?'Импорт из Polygon':comparisonTitle(),
+    settings?[]:importing?['package','download']:['polygon'],true)
+  for(const row of document.querySelectorAll<HTMLElement>('#auth .target')) row.hidden=settings
+  byId('importHint').hidden=!importing
+  byId('syncHint').hidden=settings||importing
   field('key').value=field('secret').value=''
   field('key').placeholder=field('secret').placeholder=access.available?
     'В памяти приложения':''
   byId('forget').hidden=!access.available&&!access.stored
   if(access.message) add(details,'p',access.message)
-  if(!linked()) add(details,'p','Для сравнения сначала сохраните локальную задачу. Скачать новую можно сразу.')
+
   update()
 }
 function library(data:Extract<Reply,{kind:'tasks'}>){
-  showPanel('Задачи',['open','zip','transfer','chooseFolder'])
-  byId('transfer').textContent=data.boundId?'Отправить в Polygon · #'+data.boundId:'Импорт из Polygon'
-  if(data.boundId) {
-    const more=add(details,'button','Импортировать другую задачу из Polygon')
-    more.onclick=()=>run('cloud','another')
-  }
+  showPanel('Мои задачи',[])
+  byId('catalogBar').hidden=false
   add(details,'h3','Папка задач')
   add(details,'p',data.folder??'Выберите общую папку. При сохранении и импорте каждая задача получит свою подпапку.')
   byId('chooseFolder').textContent=data.folder?'Сменить папку':'Выбрать папку'
@@ -179,7 +189,7 @@ function library(data:Extract<Reply,{kind:'tasks'}>){
   }
 }
 function drafts(data:Extract<Reply,{kind:'drafts'}>){
-  showPanel('Черновики',data.attached?['stash']:[])
+  showPanel('Черновики',[])
   function group(rows:typeof data.list,scoped:boolean) {
     add(details,'h3',scoped?'Текущая задача · '+folderName:'Без папки')
     if(!rows.length) add(details,'p','Здесь пока нет черновиков.')
@@ -203,11 +213,12 @@ function preview(plan:PreviewData) {
     add(article,'b',item.label)
     renderLines(article,item.lines)
   }
-  add(details,'p',diff.length||plan.additional.length?'Красным показан текст в редакторе, зелёным — '+other+'.':'Различий нет.')
+  add(details,'p',merge.conflicts.length?'Исправьте зелёные строки и общий текст прямо здесь. Красным показан исходный вариант.':
+    diff.length||plan.additional.length?'Красным показан текст в редакторе, зелёным — '+other+'.':'Различий нет.')
   for(const {key,lines} of diff) {
     const article=add(details,'article','')
     add(article,'b',labels[key])
-    renderLines(article,lines)
+    if(!merge.conflicts.includes(key)) renderLines(article,lines)
     if(merge.conflicts.includes(key)){
       choice(article,key,other,merge.local[key],merge.other[key],merge.fragments[key])
     } else if(merge.result[key]===merge.local[key]) add(article,'small','Сохраняется местная правка')
@@ -218,9 +229,17 @@ function preview(plan:PreviewData) {
 function request(action:string,version?:string):RequestData {
   const choices:RequestData['choices']={}
   if(action==='pullTests'||action==='accept'||action==='reviewPull'||action==='reviewPush'){
-    for(const select of details.querySelectorAll('select')){
+    for(const row of details.querySelectorAll<HTMLElement>('.resolution')){
+      const {key,choice}=row.dataset
+      if(!key||!choice) throw Error('Выберите вариант для каждого конфликта.')
+      if(choice==='local'||choice==='other') choices[key]=choice
+    }
+    for(const select of details.querySelectorAll<HTMLSelectElement>('select[data-key]')){
       if(!select.value) throw Error('Выберите вариант для каждого конфликта.')
-      Object.assign(choices,{[select.dataset.key!]:select.value})
+      if(select.value==='local'||select.value==='other') choices[select.dataset.key!]=select.value
+    }
+    for(const text of details.querySelectorAll<HTMLTextAreaElement>('textarea[data-manual]')){
+      choices[text.dataset.manual!]={text:text.value}
     }
   }
   const auth=panel.open ? {id:field('problemId').value.trim(),key:field('key').value.trim(),
@@ -231,13 +250,14 @@ function request(action:string,version?:string):RequestData {
   return {draft:draft(),version,choices,selected,translated,auth}
 }
 async function run(action:string,version?:string,pages?:RequestData['pages']) {
+  if(pending) return
   if(action==='save'&&testsDirty) action='saveTests'
   if(action==='tests'&&testsDirty&&version!=='reset'){openTestPage();return}
   if(testsDirty&&!['saveTests','tests','testPair','testFolder','texPackages','image','attach'].includes(action)){
     notice('Сначала сохраните изменения на вкладке «Тесты» или отмените их.')
     return
   }
-  if(pending || (action==='save'&&field('save').disabled)) return
+  if(action==='save'&&field('save').disabled) return
   const writable=action==='save'||action==='copy'
   if(writable&&readOnly) return
   const unnamedDraft=writable&&!folderName&&!titleField.value.trim()
@@ -249,6 +269,7 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
   const input=previous instanceof HTMLInputElement||previous instanceof HTMLTextAreaElement?previous:null
   const from=input?.selectionStart,to=input?.selectionEnd
   pending=true
+  statusEpoch++
   clearTimeout(autoTimer)
   notice('')
   const controls=document.querySelectorAll('input:enabled,button:enabled,textarea:enabled,select:enabled')
@@ -266,6 +287,7 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     if(pages) args.pages=pages
     if(action==='restoreTests') args.restoreExamples=document.querySelector<HTMLInputElement>('#restoreExamples')?.checked
     if(action==='saveTests') args.sheet=testSheet
+    if(action==='tests'&&version==='refresh') args.currentTest=testData?.id
     if(unnamedDraft) args.draft.title='Новая задача'
     if(action==='mapTests'||action==='compareTests'||action==='pullTests'||action==='updateTests'||action==='reviewTest'||action==='pushTest'||action==='transfer'||action==='polygon'||action==='download'||action==='push'||action==='pushCommit'||action==='commit'||action==='package') notice('Связь с Polygon…')
     const reply=await window.desk.run(action,args)
@@ -284,16 +306,20 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
       return
     }
     if(reply.kind==='testMapping'){showTestMapping(reply);return}
-    if(reply.kind==='setComparison'){showSetComparison(reply);return}
+    if(reply.kind==='setComparison'){
+      serverMessage=reply.notice?'Частичная отправка':reply.conflicts.length?'Конфликт тестов':reply.theirs.length?'Изменения на сервере':'Тесты проверены'
+      showSetComparison(reply);return
+    }
     if(reply.kind==='testReview'){showTestReview(reply);return}
     if(reply.kind==='existing'||reply.kind==='committed'||reply.kind==='testSent'){
+      if(reply.kind!=='existing') serverMessage='Проверено в Polygon'
       panel.close()
       notice(reply.message)
       if('restoredExamples' in reply&&reply.restoredExamples){
         base={...base,examples:reply.restoredExamples}
         resetExamples(base)
       }
-      if(action==='pullTests'&&!byId('testPage').hidden){clearTestPage();showExamples(false)}
+      if(action==='pullTests'&&!byId('testPage').hidden) queueMicrotask(()=>void run('tests','refresh'))
       return
     }
     if(reply.kind==='testHistory'||reply.kind==='testVersion'){showTestHistory(reply);return}
@@ -304,7 +330,9 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
         base={...base,examples:reply.restoredExamples}
         resetExamples(base)
       }
-      showTestPage(reply,action==='saveTests')
+      previousTests=reply.sheet?.revision
+      if(action!=='tests'||version==='reset') externalTests=false
+      showTestPage(reply,action==='saveTests',version==='refresh')
       if(action==='restoreTests') byId('sheetStatus').textContent='Набор восстановлен из истории.'
       return
     }
@@ -330,6 +358,8 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     }
     if(reply.kind==='comparison'){
       field('problemId').value=String(reply.remote.id)
+      serverMessage=reply.conflicts.length||reply.translations?.conflicts.length?'Конфликт условия':
+        reply.sync.pull?'Изменения на сервере':reply.sync.blocked?'Синхронизация недоступна':'Условие проверено'
       comparison(reply)
       return
     }
@@ -337,6 +367,13 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     if(reply.kind==='preview'){preview(reply);return}
     if(reply.kind!=='state') return
     if(panel.open) panel.close()
+    const refreshed=action==='refresh'
+    const keepTests=refreshed&&!byId('testPage').hidden
+    const keepExamples=refreshed&&!byId('samples').hidden
+    if(!refreshed&&action!=='save') resetStatus()
+    if(action==='save') externalStatement=false
+    if(refreshed) serverMessage=''
+    if(action==='push'||action==='pushCommit'||action==='accept'&&!impact.hidden) serverMessage='Условие проверено'
     replaced=!writable
     autoFailed=false
     readOnly=Boolean(reply.readonly)
@@ -351,14 +388,18 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     timeField.value=String(visible.timeLimitMs??'')
     memoryField.value=String(visible.memoryLimitMb??'')
     texts=structuredClone(visible)
-    if(!writable) visibleNotes.clear()
-    if(!writable||action==='copy'&&!byId('testPage').hidden){clearTestPage();showExamples(false)}
+    if(!writable&&!refreshed) visibleNotes.clear()
+    if(!keepTests&&(!writable||action==='copy'&&!byId('testPage').hidden)){clearTestPage();showExamples(false)}
     if(writable) exampleRows.forEach((row,i)=>{row.source=i;row.extra=undefined})
     else resetExamples(visible)
-    switchLanguage(writable?lang:primary(),writable?active:'legend')
+    switchLanguage(writable||refreshed?lang:primary(),writable||refreshed?active:'legend')
+    if(keepExamples) showExamples(true)
+    if(keepTests) queueMicrotask(()=>void run('tests','refresh'))
     notice(reply.warning)
   } catch(e) {
     const reason=e instanceof Error?e.message:'Не удалось выполнить операцию.'
+    if(['polygon','transfer','push','pushCommit','commit','compareTests','pullTests','updateTests','pushTest'].includes(action))
+      serverMessage='Ошибка обмена с Polygon'
     if(writable) {
       autoFailed=true
       saveFailure=reason
@@ -369,12 +410,13 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     if(!byId('reviewUpdates').hidden) updateSelectionCount()
     update()
     schedule()
-    if(!replaced&&input&&input.isConnected) {
+    if((!replaced||action==='refresh')&&input&&input.isConnected) {
       input.focus()
       if(from!=null&&to!=null) input.setSelectionRange(from,to)
     }
     if(replaced&&action==='new') titleField.focus()
     if(saveFailure) showSaveError(saveFailure)
+    if(!saveFailure&&(focusPending||['refresh','save','copy','accept','open','task','download','zip','push','pushCommit','commit','pullTests','updateTests','saveTests','restoreTests','pushTest','tests'].includes(action))) void checkLocal()
   }
 }
 
@@ -389,6 +431,7 @@ byId('preview').onclick=async()=>{
   catch {notice('Не удалось открыть PDF.')}
   finally {button.disabled=false}
 }
+setupNavigation()
 byId('examples').onclick=()=>showExamples(true)
 byId('statement').onclick=()=>showExamples(false)
 byId('dismiss').onclick=()=>panel.close()
@@ -402,17 +445,20 @@ panel.onclose=()=>{
   field('key').value=field('secret').value=field('pin').value=''
   details.replaceChildren()
   impact.replaceChildren()
+  void checkLocal()
   schedule()
 }
 message.querySelector('button')!.onclick=()=>{message.hidden=true}
 document.addEventListener('input',e=>{
   if(panel.open||byId('testPage').contains(e.target as Node)) return
+  if((e.target as HTMLInputElement).name==='theme') return
   if(e.target===byId('language')||document.querySelector('.compact[open]')) return
   if(e.target===titleField) languageText().title=titleField.value
   if(e.target===textArea) writeSection(active,textArea.value)
   edited()
 })
 function edited() {
+  serverMessage=''
   drafted=false
   autoFailed=false
   update()

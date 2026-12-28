@@ -1,3 +1,4 @@
+import {restoreTheme,theme} from './theme'
 import {app, BrowserWindow, dialog, ipcMain, Menu} from 'electron'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
@@ -25,6 +26,15 @@ function canDiscard() {
 function trusted(e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) {
   return e.sender === win.webContents && e.senderFrame === win.webContents.mainFrame && e.senderFrame.url === url
 }
+ipcMain.handle('appearance',(e,value:unknown)=>{
+  if(!trusted(e)) throw Error('Недоступно.')
+  return theme(value)
+})
+ipcMain.handle('status',async e=>{
+  if(!trusted(e)) return
+  try {return await workspace.status()}
+  catch(error){return {error:error instanceof Error?error.message:'Не удалось прочитать папку.'}}
+})
 let rendering=false
 ipcMain.handle('preview', async (e, problem:import('./model').Problem) => {
   if(!trusted(e) || rendering) return
@@ -71,7 +81,9 @@ function createWindow() {
   win.once('ready-to-show', () => win.show())
   void win.loadFile(index)
 }
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  try {await restoreTheme()}
+  catch {dialog.showErrorBox('Оформление','Не удалось прочитать настройку темы. Используется системная тема.')}
   app.dock?.setIcon(icon)
   Menu.setApplicationMenu(process.platform === 'darwin'
     ? Menu.buildFromTemplate([{role:'appMenu'}, {role:'editMenu'}, {role:'windowMenu'}]) : null)

@@ -1,3 +1,4 @@
+import {projectStatus,sameDisk,type TestSummary} from './projectStatus'
 import {compareSet,previewMapping,type MappingPlan,type RowMapping} from './testPull'
 import {selectedUpdates} from './testUpdate'
 import {TestHistory} from './testHistory'
@@ -18,9 +19,9 @@ import {app,safeStorage,dialog,shell,type BrowserWindow} from 'electron'
 import {type LocalExamples, checkFields, fields, keys, type Key, type Fields} from './model'
 import {snapshotExamples,examplesChanged,createProject,openProject,saveProject,type Project} from './project'
 import {changes,origins,effects,hash,mergeFields,resolveFields,Storage,type Choices,type Merge} from './versions'
-import {Polygon,syncStatus,pushBlock,pushChanges,commitWorkingCopy,sameRemote,type Remote,type Credentials} from './polygon'
+import {Polygon,syncStatus,syncActions,pushBlock,pushChanges,commitWorkingCopy,sameRemote,type Remote,type Credentials} from './polygon'
 
-import {languageDiff,resolveLanguages,languageChanges} from './languageSync'
+import {languageDiff,incomingLanguages,resolveLanguages,languageChanges} from './languageSync'
 type Preview = {
   test?:Awaited<ReturnType<typeof reviewTest>>
   mappingRevision?:string
@@ -41,6 +42,7 @@ type Preview = {
 export type Request = {
   draft:Fields & LocalExamples
   version?:string
+  currentTest?:string
   restoreExamples?:boolean
   mapping?:RowMapping
   update?:string|string[]
@@ -72,6 +74,16 @@ export class Workspace {
   private image?:Awaited<ReturnType<typeof readImage>>
 
   constructor(private win:BrowserWindow,private canDiscard:()=>boolean) {}
+
+  private testSummary?:TestSummary
+  async status(){
+    const p=this.project
+    if(!p||this.example||p.readonly) return
+    const result=await projectStatus(p,this.store,this.testSummary)
+    if(p!==this.project) return
+    this.testSummary=result.tests
+    return result
+  }
 
   private async pick() {
     const result=await dialog.showOpenDialog(this.win,{title:'Открыть папку задачи',properties:['openDirectory']})
@@ -213,7 +225,7 @@ export class Workspace {
     }
     const merge=mergeFields(common,local,other)
     this.preview={source,merge,disk,remote,identity,sync,translations,supplement,before:JSON.stringify(d)}
-    if(remote && sync) return {kind:'comparison' as const,remote,sync,bindingReason,translations,
+    if(remote && sync) return {kind:'comparison' as const,remote,sync,actions:syncActions(sync,remote),bindingReason,translations,
       origins:origins(common,local,other),conflicts:merge.conflicts.map(key=>({key,local:local[key],other:other[key],fragments:merge.fragments[key]}))}
     const additional=extraChanges(d,{book:supplement.book,examples:supplement.examples??disk.data.examples})
     return {kind:'preview' as const,source,merge,diff:changes(local,other),additional}
@@ -295,8 +307,7 @@ export class Workspace {
     const plan=this.current(request,p)
     const {remote,sync}=plan
     const {api,identity}=this.connect(request.auth)
-    if(plan.source!=='polygon'||!remote||!sync||sync.pull||sync.blocked||identity!==plan.identity||
-       sync.baseRevision!==remote.revision||remote.access!=='OWNER'||
+    if(plan.source!=='polygon'||!remote||!sync||!syncActions(sync,remote).addTest||identity!==plan.identity||
        (await this.store.common(p.root,identity))?.revision!==remote.revision)
       throw Error('Для Push теста сравните свою привязанную задачу и выполните Pull при необходимости.')
     ensureDisk(plan.disk,await openProject(p.root))
@@ -338,12 +349,7 @@ export class Workspace {
     const translated=plan.translations!
     const chosen=translated.mine.filter(item=>request.translated?.includes(item.id))
     const local=plan.supplement?.book
-    const incoming=translated.theirs.filter(item=>{
-      if(!translated.conflicts.some(x=>x.id===item.id)) return true
-      const choice=request.choices?.[item.id]
-      if(choice!=='local'&&choice!=='other') throw Error('Выберите вариант раздела '+item.id)
-      return choice==='other'
-    })
+    const incoming=incomingLanguages(translated,request.choices??{})
     const book=!push&&incoming.length?resolveLanguages(local,incoming):local
     const targetBook=push&&chosen.length?resolveLanguages(plan.remote.book,chosen):plan.remote.book
     const primary=push&&(!chosen.length||request.selected?.length)
@@ -362,7 +368,7 @@ export class Workspace {
   }
   private async commit(request:Request,p:Project) {
     const {remote,identity,sync,disk}=this.current(request,p)
-    if(!remote||remote.modified!==true||!sync||sync.pull||sync.blocked||sync.baseRevision!==remote.revision)
+    if(!remote||!sync||!syncActions(sync,remote).commit)
       throw Error('Сначала сравните рабочую копию с Polygon и получите изменения.')
     const conn=this.connect(request.auth)
     if(conn.identity!==identity) throw Error('Выбран другой ключ или ID. Сравните повторно.')
@@ -464,8 +470,8 @@ export class Workspace {
       if(pair) this.auth={...pair,id:''}
       else message='Не удалось открыть сохранённый ключ. Введите данные вручную.'
     }
-    const task=this.project && (await this.library.list()).tasks.find(t=>t.root===this.project?.root)
-    return {kind:'access' as const,available:!!this.auth,stored,message,id:task?.id}
+    const id=this.project&&!this.example?await this.store.problemId(this.project.root):undefined
+    return {kind:'access' as const,available:!!this.auth,stored,message,id}
   }
   private async packageZip(auth?:Credentials) {
     const {api,session}=this.connect(auth)
@@ -657,6 +663,11 @@ export class Workspace {
       this.draftId=await this.store.writeDraft(this.draftId,request.draft)
       return {kind:'drafted' as const}
     }
+    if(action==='refresh'&&p&&!this.example){
+      this.project=await openProject(p.root)
+      this.preview=undefined
+      return this.state()
+    }
     if(action==='checkTests'){
       if(!p||this.example||p.readonly) throw Error('Сначала сохраните задачу.')
       const result=await auditTests(p,request.draft.examples??p.data.examples,await this.store.testBase(p.root))
@@ -712,7 +723,7 @@ export class Workspace {
         this.project=await openProject(p.root)
         this.preview=undefined
       }
-      const view=await inspectTests(p.root)
+      const view=await inspectTests(p.root,request.currentTest,true)
       let sheet:TestSheet|undefined
       try {sheet=await readTestSheet(p)}
       catch(e){view.warnings.push('Редактирование недоступно. '+(e as Error).message)}
@@ -766,7 +777,7 @@ function commitMessage(remote:Remote) {
 }
 
 function ensureDisk(a:Project,b:Project) {
-  if(a.original.size!==b.original.size||[...a.original].some(([name,text])=>b.original.get(name)!==text))
+  if(!sameDisk(a,b))
     throw Error('Папка изменилась. Выберите «Сравнить с диском» и повторите операцию.')
 }
 

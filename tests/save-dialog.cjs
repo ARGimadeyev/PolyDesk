@@ -8,7 +8,7 @@ async function test() {
   function element(id) {
     if (!elements.has(id)) elements.set(id, {
       value: '', valueAsNumber: 1, hidden: true, open: false, textContent: '',
-      querySelector: element, replaceChildren() {}, focus() {}, setAttribute() {},
+      classList:{toggle(){},contains(){return false}},querySelector: element, replaceChildren() {}, focus() {}, setAttribute() {},
       showModal() { this.open = true }, close() { this.open = false },
     })
     return elements.get(id)
@@ -16,15 +16,16 @@ async function test() {
   let reply, request
   const context = vm.createContext({
     document: {
-      getElementById: element, querySelectorAll: () => [], addEventListener() {},
+      querySelector:()=>null,getElementById: element, querySelectorAll: () => [], addEventListener() {},
     },
-    window: {setTimeout() {}, desk: {dirty() {}, async run(action, args) { request = args; return reply }}},
+    window: {addEventListener(){},setTimeout() {}, desk: {async theme(){return 'system'},dirty() {}, async run(action, args) { request = args; return reply }}},
     clearTimeout() {}, HTMLInputElement: class {}, HTMLTextAreaElement: class {},
   })
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../dist/examples.js'), 'utf8'), context)
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../dist/inserts.js'), 'utf8'), context)
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../dist/languages.js'), 'utf8'), context)
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../dist/groups.js'), 'utf8'), context)
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../dist/navigation.js'), 'utf8'), context)
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../dist/editor.js'), 'utf8'), context)
   const save = () => vm.runInContext("run('save')", context)
   reply = undefined

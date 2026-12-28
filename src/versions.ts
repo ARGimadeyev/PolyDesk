@@ -11,12 +11,15 @@ function displayLines(value:string|number) {
   return value===''?'':String(value)+'\n'
 }
 
+export function lineChanges(left:string,right:string){
+  return diffLines(left,right,{timeout:100,maxEditLength:1000}) ??
+    [{removed:true,value:left},{added:true,value:right}]
+}
+
 export function changes(a:Fields,b:Fields) {
   return keys.filter(k=>a[k]!==b[k]).map(key=>{
     const left=displayLines(a[key]),right=displayLines(b[key])
-    const lines=diffLines(left,right,{timeout:100,maxEditLength:1000}) ??
-      [{removed:true,value:left},{added:true,value:right}]
-    return {key,lines}
+    return {key,lines:lineChanges(left,right)}
   })
 }
 
@@ -73,17 +76,26 @@ export function mergeFields(base:Fields|null,local:Fields,other:Fields) {
 }
 
 export type Merge = ReturnType<typeof mergeFields>
-export type Choices = Partial<Record<string,'local'|'other'>>
+export type Choices = Partial<Record<string,'local'|'other'|{text:string}>>
 export function resolveFields(m:Merge,choices:Choices) {
   const result=fields(m.result)
-  function side(id:string) {
+  function pick<T>(id:string,local:T,other:T,manual:(text:string)=>T){
     const value=choices[id]
-    if(value!=='local' && value!=='other') throw Error('Выберите вариант для каждого конфликта.')
-    return value
+    if(value==='local') return local
+    if(value==='other') return other
+    if(value&&typeof value.text==='string') return manual(value.text)
+    throw Error('Выберите вариант для каждого конфликта.')
   }
   for(const k of m.conflicts) {
     const pieces=m.fragments[k]
-    const value=pieces?pieces.flatMap(p=>Array.isArray(p)?p:p[side(p.id)]).join('\n'):m[side(k)][k]
+    const value=pieces?pieces.flatMap((part,i)=>{
+      if(!Array.isArray(part)) return pick(part.id,part.local,part.other,text=>text.split('\n'))
+      const id=k+'@'+i
+      return choices[id]===undefined?part:pick(id,part,part,text=>text.split('\n'))
+    }).join('\n'):pick(k,m.local[k],m.other[k],text=>{
+      if(typeof m.local[k]!=='string') throw Error('Выберите значение лимита.')
+      return text
+    })
     Object.assign(result,{[k]:value})
   }
   checkFields(result)
@@ -124,6 +136,9 @@ export async function store(path:string,value:unknown) {
 }
 
 // Application-private data. No online binding is ever read from an imported folder.
+function bindingId(identity:unknown){
+  return typeof identity==='string'?identity.match(/\/([1-9]\d{0,14})$/)?.[1]:undefined
+}
 export class Storage {
   constructor(private dir:string) {}
   private async folder(root:string) {
@@ -194,7 +209,7 @@ export class Storage {
   }
   async problemId(root:string):Promise<string|undefined> {
     const ref=await load(join(this.dir,hash(root),'polygon.json'))
-    return typeof ref?.identity==='string'?ref.identity.match(/\/([1-9]\d{0,14})$/)?.[1]:undefined
+    return bindingId(ref?.identity)
   }
   async bindTests(root:string,identity:string,snapshot:import('./testAudit').TestSnapshot|null){
     await store(join(await this.folder(root),'polygon-tests.json'),{identity,snapshot})
@@ -212,6 +227,13 @@ export class Storage {
   async common(root:string,identity:string) {
     const {base}=await this.binding(root,identity)
     return base?{data:base.data,revision:base.revision}:null
+  }
+  async localBinding(root:string){
+    const ref=await load(join(this.dir,hash(root),'polygon.json'))
+    const id=bindingId(ref?.identity)
+    if(!id) return {id,base:null}
+    checkFields(ref.data)
+    return {id,base:{data:fields(ref.data),book:ref.book as import('./book').Book|undefined}}
   }
   async binding(root:string,identity:string) {
     const ref=await load(join(await this.folder(root),'polygon.json'))

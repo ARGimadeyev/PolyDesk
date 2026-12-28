@@ -5,10 +5,31 @@ import {isDeepStrictEqual as equal} from 'node:util'
 import {validateDependencies} from './testGroups'
 import {checkGroupPolicy,type TestSheet} from './testEditor'
 import {generationChange} from './testGeneration'
-import {hash} from './versions'
+import {hash,lineChanges} from './versions'
 
 type SetData=Pick<TestSheet,'rows'|'groups'> & {files:Map<string,string>;disabled?:boolean;script?:string}
-export type Update={key:string;label:string;detail:string}
+export type Update={key:string;label:string;detail:string;lines?:ReturnType<typeof lineChanges>}
+
+// The preview has its own budget. Sending still reads and verifies the entire input.
+async function previewText(path:string,digest:string){
+  if(!(await fs.lstat(path)).isFile()) return
+  const file=await fs.open(path,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK)
+  try {
+    const {size}=await file.stat()
+    if(size>32*1024) return
+    const buffer=Buffer.alloc(size+1)
+    if((await file.read(buffer)).bytesRead!==size) return
+    const text=buffer.toString('utf8',0,size)
+    if(text.includes('\0')||hash(text)!==digest||text.split('\n',501).length>500) return
+    return text
+  } finally {await file.close()}
+}
+export async function inputDiff(server:string,before:string,disk:string,after:string){
+  const left=await previewText(server,before)
+  if(left===undefined) return
+  const right=await previewText(disk,after)
+  if(right!==undefined) return lineChanges(left,right)
+}
 type Change=Update & {args:Record<string,string>} & (
   {method:'problem.saveScript';indices:number[]} |
   {method:'problem.enableGroups'|'problem.enablePoints'} |

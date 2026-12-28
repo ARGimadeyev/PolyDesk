@@ -1,12 +1,12 @@
 const assert=require('node:assert/strict')
 const fs=require('node:fs/promises')
 const path=require('node:path')
-const {launch}=require('./launch.cjs')
+const {launch,command}=require('./launch.cjs')
 const {readArchive}=require('../dist/archive')
 async function test(){
   const {app,page,close,tasks,errors}=await launch()
   const at=id=>page.locator('#'+id)
-  const click=async id=>{await at(id).click();await at('tasks:enabled').waitFor()}
+  const click=async id=>{await command(page,id);await at('tasks:enabled').waitFor()}
   try {
     await app.evaluate(({dialog,BrowserWindow},file)=>{
       BrowserWindow.getAllWindows()[0].setSize(780,545)

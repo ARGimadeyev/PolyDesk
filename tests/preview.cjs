@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
-const {launch} = require('./launch.cjs')
+const {launch,command} = require('./launch.cjs')
 
 async function test() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'PolyDesk PDF '))
@@ -12,7 +12,7 @@ async function test() {
     await page.context().setOffline(true)
     const requests = []
     page.context().on('request', r => { if (/^https?:/.test(r.url())) requests.push(r.url()) })
-    await page.locator('#sample').click()
+    await command(page,'sample')
     await page.locator('#count').filter({hasText:'1'}).waitFor()
     await page.locator('#title').fill('Новая сумма')
     await page.locator('#time').fill('1234')
@@ -30,7 +30,7 @@ async function test() {
     await page.getByLabel('Ввод 2',{exact:true}).fill('12345')
     await page.getByLabel('Вывод 2',{exact:true}).fill('54321')
     await page.getByRole('button',{name:'Опустить пример 1'}).click()
-    const open = page.getByRole('button',{name:'Предпросмотр'})
+    const open = page.getByRole('button',{name:'Просмотр PDF'})
     assert.equal(await open.count(),1,'В редакторе нет кнопки предпросмотра')
     const [view] = await Promise.all([app.waitForEvent('window',{timeout:15000}),open.click()])
     view.on('pageerror', e => errors.push(e.message))
@@ -57,7 +57,7 @@ async function test() {
         return {canceled:!filePath,filePath}
       }
     },target)
-    assert.equal(await save.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(68, 95, 157)')
+    assert.equal(await save.evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(63, 85, 200)')
     await save.click()
     await view.getByRole('status').filter({hasText:/отмен/i}).waitFor()
     assert.deepEqual(await fs.readdir(root),[])

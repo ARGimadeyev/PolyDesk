@@ -158,11 +158,14 @@ function compareJudging(node:Element,ids:string[],warnings:string[]){
   if(extra.length) warnings.push('Нет в judging.xml: '+extra.join(', '))
 }
 
-export async function inspectTests(root:string,selected?:string){
+export async function inspectTests(root:string,selected?:string,fallback=false){
   const names=await entries(root)
   const ids=inputIds(names)
+  if(selected!==undefined&&!ids.includes(selected)){
+    if(!fallback) throw Error('Тест не найден.')
+    selected=undefined
+  }
   const id=selected??ids[0]
-  if(selected!==undefined&&!ids.includes(selected)) throw Error('Тест не найден.')
   const warnings:string[]=[]
   const inputs=new Set(ids)
   const orphan=names.filter(name=>name.endsWith('.a')&&!inputs.has(name.slice(0,-2)))

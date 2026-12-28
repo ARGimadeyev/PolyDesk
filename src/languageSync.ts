@@ -51,6 +51,19 @@ export function languageDiff(base:Book|undefined,local:Book|undefined,remote:Boo
   const removed=[...parts(base).keys()].filter(id=>!current.has(id))
   return {mine,theirs,conflicts,removed}
 }
+export function incomingLanguages(diff:ReturnType<typeof languageDiff>,choices:import('./versions').Choices){
+  const conflicts=new Set(diff.conflicts.map(c=>c.id))
+  const incoming:LanguageChange[]=[]
+  for(const entry of diff.theirs){
+    if(!conflicts.has(entry.id)){incoming.push(entry);continue}
+    const choice=choices[entry.id]
+    if(choice==='local') continue
+    if(choice==='other') incoming.push(entry)
+    else if(choice&&typeof choice.text==='string') incoming.push({...entry,value:choice.text})
+    else throw Error('Выберите вариант раздела '+entry.id)
+  }
+  return incoming
+}
 export function resolveLanguages(book:Book|undefined,changes:LanguageChange[]){
   const result=book?structuredClone(book):empty()
   for(const {lang,key,value} of changes){
