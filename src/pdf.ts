@@ -48,11 +48,24 @@ export function problemTex(p:Problem) {
   return parts.join('\n\n')+'\n'
 }
 
+export function texPath(platform:NodeJS.Platform,path:string) {
+  // Finder does not inherit the login shell's PATH.
+  return platform==='darwin'?[path,'/Library/TeX/texbin'].filter(Boolean).join(':'):path
+}
+export function missingTex(platform:NodeJS.Platform) {
+  const name=platform==='darwin'?'MacTeX':'TeX Live с поддержкой русского языка'
+  return 'Не найден pdfLaTeX. Установите '+name+', проверьте PATH и перезапустите PolyDesk.'
+}
+
 async function engine() {
   const env:NodeJS.ProcessEnv={openin_any:'p',openout_any:'p',shell_escape:'f',MKTEXPK:'0',MKTEXTFM:'0',MKTEXFMT:'0'}
   for(const key of ['PATH','SystemRoot','WINDIR','HOME','USERPROFILE','TMPDIR','TMP','TEMP','LANG'])
     if(process.env[key]) env[key]=process.env[key]
-  const config=await fs.readFile(join(runtime,'config.txt'),'utf8').catch(()=>undefined)
+  env.PATH=texPath(process.platform,env.PATH??'')
+  const config=await fs.readFile(join(runtime,'config.txt'),'utf8').catch((error:NodeJS.ErrnoException)=>{
+    if(error.code!=='ENOENT') throw error
+    return undefined
+  })
   if(!config) return {file:'pdflatex',args:[],env}
   env.TEXMFCNF=config
   env.TEXFORMATS=runtime+delimiter
@@ -100,7 +113,7 @@ export async function renderPdf(p:Problem,root?:string) {
       try {await run(file,[...args,...flags],{cwd,env,windowsHide:true,timeout:15000,maxBuffer:1024**2})}
       catch(e) {
         const err=e as NodeJS.ErrnoException & {stdout?:string;killed?:boolean}
-        if(err.code==='ENOENT') throw Error('Не найден pdfLaTeX. Установите TeX Live с поддержкой русского языка.')
+        if(err.code==='ENOENT') throw Error(missingTex(process.platform))
         if(err.killed) throw Error('Превышено время сборки PDF.')
         // TeX Live may lose generated Cyrillic metrics when its cache is cleared.
         // Generate only standard LH fonts, outside the document's working directory.

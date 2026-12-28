@@ -7,8 +7,9 @@ exports.launch = async function launch(sharedProfile) {
   const profile = sharedProfile ?? await fs.mkdtemp(path.join(os.tmpdir(), 'polydesk-ui-'))
   const start = performance.now()
   const app = await _electron.launch({
-    executablePath: require('electron'),
-    args: ['--user-data-dir=' + profile, '.'],
+    chromiumSandbox: true,
+    executablePath: process.env.POLYDESK_BINARY || require('electron'),
+    args: ['--user-data-dir=' + profile, ...(process.env.POLYDESK_BINARY ? [] : ['.'])],
     timeout: 15000,
   })
   const page = await app.firstWindow()

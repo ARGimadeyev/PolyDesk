@@ -2,7 +2,7 @@
   "name": "polydesk",
   "productName": "PolyDesk",
   "desktopName": "polydesk.desktop",
-  "version": "0.2.0",
+  "version": "0.3.0-beta.1",
   "private": true,
   "description": "Офлайн-редактор олимпиадных задач",
   "main": "dist/main.js",
@@ -13,15 +13,19 @@
     "test:ui": "node tests/run.cjs ui",
     "test:all": "node tests/run.cjs all",
     "test:only": "node tests/run.cjs only",
-    "bench": "npm run build && node tests/bench.cjs"
+    "bench": "npm run build && node tests/bench.cjs",
+    "package": "npm run build && electron-builder --config scripts/electron-builder.yml --publish never",
+    "package:linux": "npm run package -- --linux deb --x64 && bash scripts/appimage.sh"
   },
   "engines": {
     "node": ">=22.12"
   },
   "devDependencies": {
+    "@electron/asar": "3.4.1",
     "@types/node": "22.20.8",
     "@types/yauzl": "3.4.0",
     "electron": "45.8.2",
+    "electron-builder": "26.18.0",
     "playwright-core": "1.66.1",
     "typescript": "5.9.3"
   },
@@ -31,5 +35,7 @@
     "node-diff3": "4.0.0",
     "yauzl": "3.4.0",
     "yazl": "3.3.1"
-  }
+  },
+  "author": "ARGimadeyev <105931063+ARGimadeyev@users.noreply.github.com>",
+  "homepage": "https://github.com/ARGimadeyev/PolyDesk"
 }

@@ -1,6 +1,6 @@
 # Карта проекта PolyDesk
 
-Актуально для кода 0.2.0 на 28 декабря 2026 года. [Журнал](changes.md) · [Открытые задачи](known-issues.md) · [Правила разработки](../AGENTS.md)
+Актуально для кода 0.3.0-beta.1 на 29 декабря 2026 года. [Журнал](changes.md) · [Открытые задачи](known-issues.md) · [Правила разработки](../AGENTS.md)
 
 ## С чего начать
 
@@ -8,6 +8,7 @@
 
 | Сценарий | Вход → модули | Целевые | Интеграция и UI | Подробнее |
 | --- | --- | --- | --- | --- |
+| Установщики | [Actions](../.github/workflows/beta.yml) → [electron-builder](../scripts/electron-builder.yml) | [Проверка файлов](../scripts/check-package.cjs) | packaged, preview | [Сборка Beta](release.md) |
 | Окно, IPC, сохранение | editor → preload → main → Workspace.handle → project | save-dialog, project.test | window, workflow | [Запуск](#где-искать-реализацию) |
 | Разделы, меню, переводы | index.html, style.css → navigation, theme, languages, inserts → book, texPackages | languages.test, insert | languages, preview | [Условие](#границы-текущего-редактора) |
 | Папка, история, внешняя правка | openProject, saveProject → model, project, projectStatus, versions | project.test, sync.test | next.test, navigation, workflow | [Версии](#три-разных-механизма-версий) |
@@ -46,7 +47,7 @@
 | Polygon | [languageSync.ts](../src/languageSync.ts) сравнивает переводы по языку и разделу отдельно от базовых полей. Проверки в [api-languages.test.cjs](../tests/api-languages.test.cjs). [polygon.ts](../src/polygon.ts) подписывает запросы, читает задачу, определяет допустимые действия и отправляет выбранные изменения. [vault.ts](../src/vault.ts) работает с защищённым хранилищем ОС. [Подробности Pull и Push](sync.md). |
 | Два сценария ZIP | [archive.ts](../src/archive.ts) читает поддерживаемые данные локального архива. [packages.ts](../src/packages.ts) выбирает готовый пакет с тестами и проверяет его перед отдельным сохранением. При импорте по ID `Workspace.importWithTests` использует полный пакет чистой текущей ревизии, если он доступен. `checkImportTests` сверяет состав, `installTests` переносит пары и XML, `keepPackage` сохраняет весь ZIP. Для старой привязки без набора проверяются общая ревизия и отсутствие местных тестов и XML. Проверки в [full-import.test.cjs](../tests/full-import.test.cjs) и [library.cjs](../tests/library.cjs). |
 | Импорт рабочей копии | При первом импорте владельцем без актуального пакета [workspace.ts](../src/workspace.ts) вызывает `importWorkingSet` из [testPull.ts](../src/testPull.ts). Импорт и Pull используют одно чтение пар и групп. [testSamples.ts](../src/testSamples.ts) собирает открытые примеры, [testEditor.ts](../src/testEditor.ts) формирует XML. [testFiles.ts](../src/testFiles.ts) переносит проверенные файлы из временной папки. Для сравнения сохраняются хеши из этой папки. |
-| PDF | [pdf.ts](../src/pdf.ts) формирует TeX и запускает pdfLaTeX. [Шаблоны и шрифты](../src/polygon-template/) входят в проект. [setup-tex.cjs](../setup-tex.cjs) настраивает локальный движок. [previewWindow.ts](../src/previewWindow.ts) управляет одним независимым окном PDF. Повторный запрос обновляет содержимое, закрытие редактора уничтожает окно. Во время перезагрузки экспорт заблокирован. [previewPreload.ts](../src/previewPreload.ts), [preview.html](../src/preview.html), [preview.ts](../src/preview.ts) и [preview.css](../src/preview.css) показывают документ. [Сборка и сверка](pdf.md). |
+| PDF | [pdf.ts](../src/pdf.ts) формирует TeX и запускает pdfLaTeX. [Шаблоны и шрифты](../src/polygon-template/) входят в проект. [setup-tex.cjs](../scripts/setup-tex.cjs) настраивает локальный движок. [previewWindow.ts](../src/previewWindow.ts) управляет одним независимым окном PDF. Повторный запрос обновляет содержимое, закрытие редактора уничтожает окно. Во время перезагрузки экспорт заблокирован. [previewPreload.ts](../src/previewPreload.ts), [preview.html](../src/preview.html), [preview.ts](../src/preview.ts) и [preview.css](../src/preview.css) показывают документ. [Сборка и сверка](pdf.md). |
 
 ### Запись в Polygon
 

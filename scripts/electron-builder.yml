@@ -1,0 +1,38 @@
+appId: io.github.argimadeyev.polydesk
+directories:
+  output: .work/release
+artifactName: PolyDesk-${version}-${os}-${arch}.${ext}
+asar: true
+npmRebuild: false
+publish: null
+files:
+  - dist/*.js
+  - src/index.html
+  - src/preview.html
+  - src/*.css
+  - src/polydesk.png
+  - src/fonts/*
+  - src/polygon-template/**/*
+  - examples/sum/problem.json
+  - examples/sum/statement/ru/*.tex
+  - "!src/polygon-template/problem.tex.ftl"
+  - "!**/node_modules/**/*.{map,ts,cts,mts,yml,yaml}"
+  - "!**/node_modules/**/{test.js,eslint.config.mjs,CONTRIBUTING.md,SECURITY.md,release-notes.md,*.iife.js}"
+  - "!**/node_modules/diff/{libesm,dist}/**/*"
+  - "!**/node_modules/buffer-crc32/dist/index.mjs"
+icon: src/polydesk.png
+linux:
+  target: deb
+  category: Education
+  executableName: polydesk
+  executableArgs: []
+win:
+  target: nsis
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+mac:
+  category: public.app-category.education
+  target: dmg
+  hardenedRuntime: true

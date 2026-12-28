@@ -114,3 +114,11 @@ test('PD-11 · в PDF виден текст примера без служебн
   assert.match(text,/12345[\s\S]*67890/)
   assert.doesNotMatch(text,/multitest|testcase/)
 })
+
+test('Запуск из Finder добавляет MacTeX, Windows сохраняет путь с пробелами',()=>{
+  const {texPath,missingTex}=require('../dist/pdf')
+  assert.equal(texPath('darwin','/usr/bin:/bin'),'/usr/bin:/bin:/Library/TeX/texbin')
+  assert.equal(texPath('win32','C:\\TeX Live\\bin;C:\\Windows'),'C:\\TeX Live\\bin;C:\\Windows')
+  assert.match(missingTex('win32'),/PATH.*перезапустите/)
+  assert.match(missingTex('darwin'),/MacTeX/)
+})

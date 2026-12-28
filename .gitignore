@@ -3,3 +3,10 @@ dist/
 .work/
 .DS_Store
 *.log
+release/
+.superpowers/
+.env
+.env.*
+*.pfx
+*.p12
+*.key
