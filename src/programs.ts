@@ -3,7 +3,7 @@ import {basename,join} from 'node:path'
 import {fileStamp,readCheckedFile} from './createdFiles'
 import {installProgram,digest,inspectSource,previewLimit} from './programWrite'
 import {XMLSerializer,type Element} from '@xmldom/xmldom'
-import {readMaterials,safeMaterialPath,parseManifest,validate,limit,nameKey,localName,type MaterialFile} from './materials'
+import {readMaterials,safeMaterialPath,parseManifest,validate,limit,materialConflict,localName,localPath,materialFolder,inFolder,type MaterialFile} from './materials'
 import {entries,readJudging} from './testFiles'
 import {children} from './testGroups'
 
@@ -176,7 +176,8 @@ export async function previewProgram(root:string,path:string){
 }
 async function preview(root:string,path:string,catalog:ProgramCatalog){
   const item=catalog.files.find(f=>f.path===path)
-  if(!item||!localName(item.file)) throw Error('Нет файла в polygon/files.json: '+path)
+  if(!item||!localPath(item.file)) throw Error('Нет файла в polygon/files.json: '+path)
+  await materialFolder(join(root,'polygon','materials'),item.file)
   const physical=join(root,'polygon','materials',item.file)
   const stat=await fs.lstat(physical,{bigint:true})
   const bytes=await readCheckedFile(physical,512*1024**2,'Слишком большой файл.',previewLimit)
@@ -233,17 +234,18 @@ async function prepare(root:string,source:string,input:AddProgram){
   const dir=join(root,'polygon','materials')
   const current=await readMaterials(root)
   const index=current?.index??{files:[],properties:{},images:[]}
-  const {path}=input,file=input.file??basename(source)
+  const {path}=input,name=input.file??basename(source)
   const conflicts:string[]=[]
   const registered=index.files.find(item=>item.path===path)
+  const safe=safeMaterialPath(path)
+  if(!safe) conflicts.push('Недопустимый путь в ZIP.')
+  const file=safe?inFolder(registered?.file??path,name):name
   const replace=!!registered&&registered.file===file
-  if(!localName(file)) conflicts.push('Недопустимое имя файла. Выберите другое имя.')
-  else {
-    const key=nameKey(file)
-    const disk=current?await fs.readdir(dir):[]
-    const occupied=disk.find(n=>nameKey(n)===key&&(!replace||n!==file))
-    if(occupied) conflicts.push('Имя занято на диске: '+occupied+'. Выберите другое имя.')
-    if(registered&&!replace) conflicts.push('Путь ZIP уже связан с '+registered.file+'. Измените путь или сравните файлы для замены.')
+  if(!localName(name)||!localPath(file)) conflicts.push('Недопустимое имя файла. Выберите другое имя.')
+  if(registered&&!replace) conflicts.push('Путь ZIP уже связан с '+registered.file+'. Измените путь или сравните файлы для замены.')
+  if(current&&!conflicts.length){
+    const conflict=await materialConflict(dir,file,replace)
+    if(conflict) conflicts.push(conflict)
   }
   const read=async(name:string)=>{
     const {prefix,size,hash}=await inspectSource(name)

@@ -155,16 +155,16 @@
     <label>Тип исходника<input id="programType" placeholder="Например, cpp.g++17"></label>
     <label>Путь в ZIP<input id="programZip" spellcheck="false"></label>
     <label>Имя на диске<input id="programFile" spellcheck="false"></label>
-    <small>Файл будет сохранён в polygon/materials/. Имя на диске можно изменить независимо от пути в ZIP.</small>
+    <small>В polygon/materials/ сохранится структура папок из ZIP. Имя файла на диске можно изменить.</small>
     <article id="programCompare" hidden></article>
     <span id="programError" role="alert"></span>
     <div><button id="cancelProgram">Отмена</button><button id="planProgram" class="primary">Проверить</button>
       <button id="applyProgram" class="primary" hidden>Добавить</button></div>
   </dialog>
   <dialog id="archiveDialog" class="compact" aria-labelledby="archiveTitle">
-    <h2 id="archiveTitle">Выберите имя на диске</h2>
+    <h2 id="archiveTitle">Выберите путь на диске</h2>
     <p id="archiveReason"></p>
-    <label>Имя в materials/<input id="archiveName" spellcheck="false"></label>
+    <label>Путь в materials/<input id="archiveName" spellcheck="false"></label>
     <div><button id="cancelName">Отменить импорт</button><button id="acceptName" class="primary">Продолжить</button></div>
   </dialog>
   <dialog id="panel" aria-labelledby="heading">

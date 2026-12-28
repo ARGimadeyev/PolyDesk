@@ -15,7 +15,7 @@ import {randomUUID} from 'node:crypto'
 import {pipeline} from 'node:stream/promises'
 import {primaryText,optional,validateBook,type Translation} from './book'
 import type {Project} from './project'
-import {addMaterial,exportManifest,MaterialConflicts,materialIndex,type ChooseName,readMaterials,rendered,resourceName,sections} from './materials'
+import {addMaterial,exportManifest,inFolder,MaterialConflicts,materialIndex,type ChooseName,readMaterials,rendered,resourceName,sections} from './materials'
 import type {EntryInfo} from './zipEntries'
 
 // Read the editable sections now. Stream remaining files only after the user accepts.
@@ -178,7 +178,7 @@ async function inspectArchive(path:string,names:Map<string,string>,chooseName?:C
         for(const conflict of error.conflicts){
           const file=await chooseName(conflict)
           if(file===undefined) throw Error('Импорт отменён.')
-          names.set(conflict.path,file)
+          names.set(conflict.path,file.includes('/')?file:inFolder(conflict.file,file))
         }
       }
     }

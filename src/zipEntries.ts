@@ -6,7 +6,7 @@ import {crc32} from 'node:zlib'
 import {pipeline} from 'node:stream/promises'
 
 export type EntryInfo={size:number;crc:number}
-export type Target=EntryInfo & {path:string;onDigest?:(digest:string)=>void}
+export type Target=EntryInfo & {path:string;beforeOpen?:()=>Promise<void>;onDigest?:(digest:string)=>void}
 
 // The caller supplies every destination; never use an archive name as a disk path.
 export async function extractFiles(path:string,targets:Map<string,Target>,created:CreatedFiles){
@@ -21,6 +21,7 @@ export async function extractFiles(path:string,targets:Map<string,Target>,create
       if(!expected) continue
       if(!pending.delete(name)||expected.size!==entry.uncompressedSize||expected.crc!==entry.crc32)
         throw Error('ZIP изменился после просмотра.')
+      await expected.beforeOpen?.()
       const handle=await fs.open(expected.path,'wx',0o600)
       const initial=await handle.stat({bigint:true})
       const digest=expected.onDigest&&createHash('sha256')

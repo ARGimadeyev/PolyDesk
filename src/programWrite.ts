@@ -2,7 +2,7 @@ import fs = require('node:fs/promises')
 import {join} from 'node:path'
 import {createHash} from 'node:crypto'
 import {CreatedFiles,fileStamp} from './createdFiles'
-import {guide,localName,nameKey,readMaterials} from './materials'
+import {guide,localPath,materialFolder,materialConflict,readMaterials} from './materials'
 
 export const digest=(data:string|Buffer)=>createHash('sha256').update(data).digest('hex')
 
@@ -44,7 +44,7 @@ type WritePlan={
   raw:string;xml:string;oldRaw?:string;oldXml?:string
 }
 export async function installProgram({root,file,source,hash,replace,raw,xml,oldRaw,oldXml}:WritePlan){
-  if(!localName(file)) throw Error('Недопустимое имя файла.')
+  if(!localPath(file)) throw Error('Недопустимое имя файла.')
   const dir=join(root,'polygon'),materials=join(dir,'materials'),target=join(materials,file)
   const created=new CreatedFiles(),dirs:string[]=[]
   const backups=new Map<string,{backup:string;hash:string}>()
@@ -77,18 +77,19 @@ export async function installProgram({root,file,source,hash,replace,raw,xml,oldR
     if(oldRaw===undefined){
       for(const path of [dir,materials]){
         await fs.mkdir(path)
-        dirs.unshift(path)
+        dirs.push(path)
       }
       await write(join(dir,'README.md'),guide)
     }
+    await checkDirs()
+    await materialFolder(materials,file,dirs)
     await write(target,undefined,replace)
     if(!replace){
       await write(join(dir,'files.json'),raw,oldRaw===undefined?undefined:digest(oldRaw))
       await write(join(dir,'problem.xml'),xml,oldXml===undefined?undefined:digest(oldXml))
     }
     const result=await readMaterials(root)
-    if(result?.raw!==raw||result.xml!==xml||
-      (await fs.readdir(materials)).filter(n=>nameKey(n)===nameKey(file)).length!==1)
+    if(result?.raw!==raw||result.xml!==xml||await materialConflict(materials,file,true))
       throw Error('Файлы изменились во время записи.')
     await verify(target,hash)
     for(const {backup,hash} of backups.values()) await verify(backup,hash)
@@ -101,8 +102,8 @@ export async function installProgram({root,file,source,hash,replace,raw,xml,oldR
         await fs.unlink(backup)
       } catch(e){failures.push(e)}
     }
-    if(stage) dirs.unshift(stage)
-    for(const path of dirs){
+    if(stage) dirs.push(stage)
+    for(const path of dirs.reverse()){
       try {await fs.rmdir(path)}
       catch(e){if((e as NodeJS.ErrnoException).code!=='ENOTEMPTY') failures.push(e)}
     }

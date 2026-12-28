@@ -100,8 +100,8 @@ export class Workspace {
       if(action==='planProgram'){
         if(!request.program) throw Error('Укажите параметры файла.')
         adding.plan=await planAddProgram(p.root,adding.source,request.program)
-        const {before,after,conflicts,revision}=adding.plan
-        return {kind:'programPlan' as const,before,after,conflicts,revision}
+        const {file,before,after,conflicts,revision}=adding.plan
+        return {kind:'programPlan' as const,file,before,after,conflicts,revision}
       }
       if(!plan||plan.revision!==request.version) throw Error('Сначала сравните файлы.')
       await applyProgramPlan(plan,request.confirmReplacement)

@@ -42,7 +42,7 @@ function showFilePage(data:FileReply,action:string){
   detail('Назначение',purposes.join(', ')||'Не указано в XML')
   if(assigned.length||dependencies.length){
     const list=detail('Зависимости',dependencies.length?'':'Не объявлены')
-    for(const r of dependencies) add(list,'div',[r.path,r.file!==r.path.split('/').at(-1)&&'('+r.file+')',r.location&&'→ '+r.location,r.forType,...r.stages,...r.assets].filter(Boolean).join(' · '))
+    for(const r of dependencies) add(list,'div',[r.path,r.file!==r.path&&'('+r.file+')',r.location&&'→ '+r.location,r.forType,...r.stages,...r.assets].filter(Boolean).join(' · '))
   }
   byId('programSize').textContent=view.size.toLocaleString('ru')+' Б · '+(view.truncated?'Первые 64 КиБ':'Просмотр')+' · Для правки откройте файл в IDE'
   const text=byId('programText')
@@ -84,6 +84,7 @@ function showProgramPlan(plan:PlanReply){
   const review=byId('programCompare')
   review.hidden=false
   review.replaceChildren()
+  add(review,'small','На диске · polygon/materials/'+plan.file)
   if(plan.before) add(review,'strong','Заменится только содержимое. Назначение в XML сохранится.')
   function show(label:string,file:PlanReply['after']){
     add(review,'h3',label+' · '+file.size+' Б'+(file.truncated?' · первые 64 КиБ':''))

@@ -13,11 +13,12 @@ async function test(){
   await makeArchive(zip,'<problem><judging><testset name="tests"><time-limit>1000</time-limit><memory-limit>134217728</memory-limit></testset></judging><files><resources><file path="files/testlib.h" for-type="cpp.*"/></resources></files>'+
     '<assets><solutions><solution tag="main"><source path="solutions/main.cpp" type="cpp.g++17"/></solution></solutions></assets></problem>',
     {'solutions/main.cpp':'solution','files/main.cpp':'check','files/testlib.h':'header',
+      'files/problem.tex':'template','statements/russian/problem.tex':'statement',
       ...Object.fromEntries(Array.from({length:1000},(_,i)=>['files/'+i+'.txt','data']))})
   try {
     for(const restart of [false,true]){
       const {app,page,close,tasks,errors}=await launch(profile)
-      const root=join(tasks,'Программы'),target=join(root,'polygon/materials/Ответ #1.cpp')
+      const root=join(tasks,'Программы'),target=join(root,'polygon/materials/solutions/Ответ #1.cpp')
       const at=id=>page.locator('#'+id)
       const click=async id=>{await command(page,id);await at('statement:enabled').waitFor()}
       const focus=()=>page.evaluate(()=>window.dispatchEvent(new Event('focus')))
@@ -34,18 +35,34 @@ async function test(){
           await click('files')
           assert.equal(await at('programText').textContent(),'из IDE')
           await choose(zip)
-          await command(page,'zip')
-          await at('archiveName').fill('check.cpp')
-          await click('acceptName')
+          await click('zip')
+          assert.ok(!await at('archiveDialog').isVisible())
           await click('files')
           await at('programInfo').filter({hasText:'testlib.h'}).waitFor()
           assert.match(await at('programInfo').innerText(),/Основное решение/i)
-          assert.equal(await at('programList option').count(),1003)
+          assert.equal(await at('programList option').count(),1005)
           await at('programList').selectOption('files/main.cpp')
-          await at('programPath').filter({hasText:'check.cpp'}).waitFor()
+          await at('programPath').filter({hasText:join('files','main.cpp')}).waitFor()
+          for(const [path,value] of [['files/problem.tex','template'],['statements/russian/problem.tex','statement']]){
+            await at('programList').selectOption(path)
+            await at('programText').filter({hasText:value}).waitFor()
+            assert.ok((await at('programPath').textContent()).endsWith(join('materials',path)))
+          }
           await click('tests')
           await at('testPage').waitFor()
           assert.ok(!await at('filePage').isVisible())
+          const conflict=join(profile,'conflict.zip')
+          await makeArchive(conflict,undefined,{'files/main.cpp':'one','files/MAIN.cpp':'two'})
+          await choose(conflict)
+          await command(page,'zip')
+          await at('archiveName').waitFor()
+          assert.equal(await at('archiveName').inputValue(),'files/MAIN.cpp')
+          await at('archiveName').fill('files/other.cpp')
+          await click('acceptName')
+          await click('files')
+          await at('programList').selectOption('files/MAIN.cpp')
+          await at('programText').filter({hasText:'two'}).waitFor()
+          assert.ok((await at('programPath').textContent()).endsWith(join('files','other.cpp')))
         } else {
           await click('new')
           await at('title').fill('Программы')
@@ -103,6 +120,6 @@ async function test(){
       } finally {await close()}
     }
   } finally {await fs.rm(profile,{recursive:true,force:true})}
-  console.log('Файлы: добавление, отмена, IDE, конфликт, перезапуск, 1003 файла ZIP и два размера окна — OK')
+  console.log('Файлы: добавление, отмена, IDE, конфликт, перезапуск, 1005 файлов ZIP и два размера окна — OK')
 }
 test().catch(error=>{console.error(error);process.exitCode=1})
