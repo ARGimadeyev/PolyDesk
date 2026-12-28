@@ -14,7 +14,7 @@
     "test:all": "node tests/run.cjs all",
     "test:only": "node tests/run.cjs only",
     "bench": "npm run build && node tests/bench.cjs",
-    "package": "npm run build && electron-builder --config scripts/electron-builder.yml --publish never",
+    "package": "npm run build && node scripts/prepare-tex.cjs && node tests/bundled-tex.cjs && electron-builder --config scripts/electron-builder.yml --publish never",
     "package:linux": "npm run package -- --linux deb --x64 && bash scripts/appimage.sh"
   },
   "engines": {

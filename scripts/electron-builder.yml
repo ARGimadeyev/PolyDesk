@@ -5,6 +5,9 @@ artifactName: PolyDesk-${version}-${os}-${arch}.${ext}
 asar: true
 npmRebuild: false
 publish: null
+extraResources:
+  - from: .work/runtime/tex
+    to: tex
 files:
   - dist/*.js
   - src/index.html

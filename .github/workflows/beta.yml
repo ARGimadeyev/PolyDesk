@@ -27,7 +27,7 @@ jobs:
 
   fixture:
     runs-on: ubuntu-22.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -39,6 +39,18 @@ jobs:
           npm ci
           npm run build
           node tests/portable.cjs portable
+      - name: Prepare pinned TeX Live components
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y texlive-lang-cyrillic texlive-latex-base
+          python3 scripts/texlive.py
+          tar -C .work -czf texlive.tar.gz texlive
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: texlive
+          path: texlive.tar.gz
+          retention-days: 1
+          if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: portable
@@ -74,13 +86,18 @@ jobs:
         with:
           name: portable
           path: portable
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: texlive
+          path: .work
+      - run: tar -C .work -xzf .work/texlive.tar.gz
       - run: npm ci
 
       - name: Install Linux packages
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb fakeroot texlive-latex-extra texlive-lang-cyrillic texlive-science cm-super
+          sudo apt-get install -y xvfb fakeroot
           npm run package:linux
           sudo apt-get install -y ./.work/release/*.deb
           node scripts/check-package.cjs /opt/PolyDesk/resources/app.asar
@@ -150,20 +167,9 @@ jobs:
       - name: Check installed application and portable folder
         if: runner.os != 'Linux'
         run: node tests/packaged.cjs portable
-      - uses: TeX-Live/setup-texlive-action@5ead3060cb9c2d6bf985c23b38a30669a13a3f3c # v3.4.2
-        if: runner.os != 'Linux'
-        with:
-          version: '2025'
-          packages: >-
-            scheme-small collection-langcyrillic cm-super comment epigraph expdlist
-            multirow siunitx ulem import iftex xcolor nextpage translations fontname
       - name: Exercise installed PolyDesk
         shell: bash
         run: |
-          pdflatex --version
-          for file in nextpage.sty translations.sty epigraph.sty siunitx.sty t2aenc.def russianb.ldf; do
-            kpsewhich "$file" || { echo "::error::Missing TeX file $file"; exit 1; }
-          done
           if [[ "$RUNNER_OS" == Linux ]]; then
             xvfb-run -a node tests/packaged.cjs portable
             xvfb-run -a node tests/preview.cjs
@@ -192,6 +198,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: installers-*

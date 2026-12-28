@@ -57,7 +57,19 @@ export function missingTex(platform:NodeJS.Platform) {
   return 'Не найден pdfLaTeX. Установите '+name+', проверьте PATH и перезапустите PolyDesk.'
 }
 
+const reinstall='Не удалось запустить встроенный pdfLaTeX. Переустановите PolyDesk.'
+export function bundledEngine(resources:string) {
+  const dir=join(resources,'tex')
+  const root=dir.replaceAll('\\','/')
+  const env:NodeJS.ProcessEnv={PATH:dir,TEXMFCNF:root,POLYDESKTEX:root,openin_any:'p',openout_any:'p',
+    shell_escape:'f',MKTEXPK:'0',MKTEXTFM:'0',MKTEXFMT:'0'}
+  for(const key of ['SystemRoot','WINDIR','TMPDIR','TMP','TEMP','LANG'])
+    if(process.env[key]) env[key]=process.env[key]
+  return {file:join(dir,process.platform==='win32'?'pdftex.exe':'pdftex'),args:['-progname=pdflatex','-fmt=pdflatex'],env}
+}
+
 async function engine() {
+  if(process.resourcesPath&&!process.defaultApp) return bundledEngine(process.resourcesPath)
   const env:NodeJS.ProcessEnv={openin_any:'p',openout_any:'p',shell_escape:'f',MKTEXPK:'0',MKTEXTFM:'0',MKTEXFMT:'0'}
   for(const key of ['PATH','SystemRoot','WINDIR','HOME','USERPROFILE','TMPDIR','TMP','TEMP','LANG'])
     if(process.env[key]) env[key]=process.env[key]
@@ -113,11 +125,14 @@ export async function renderPdf(p:Problem,root?:string) {
       try {await run(file,[...args,...flags],{cwd,env,windowsHide:true,timeout:15000,maxBuffer:1024**2})}
       catch(e) {
         const err=e as NodeJS.ErrnoException & {stdout?:string;killed?:boolean}
-        if(err.code==='ENOENT') throw Error(missingTex(process.platform))
         if(err.killed) throw Error('Превышено время сборки PDF.')
+        const bundled=!!env.POLYDESKTEX
+        if(bundled&&(!err.stdout||err.stdout.includes("can't find the format file"))) throw Error(reinstall)
+        if(err.code==='ENOENT') throw Error(missingTex(process.platform))
         // TeX Live may lose generated Cyrillic metrics when its cache is cleared.
         // Generate only standard LH fonts, outside the document's working directory.
         const font=err.stdout?.replace(/\r?\n/g,'').match(/=(la(?:rm|bx|ss|sx|tt|ti|sl|bi)(?:0500|0600|0700|0800|0900|1000|1095|1200|1440|1728|2074|2488)) at [\d.]+pt not loadable: Metric \(TFM\)/)?.[1]
+        if(font&&bundled) throw Error(reinstall)
         if(font&&!prepared.has(font)&&prepared.size<16){
           prepared.add(font)
           const dir=await fs.mkdtemp(join(tmpdir(),'polydesk-font-'))
@@ -129,9 +144,10 @@ export async function renderPdf(p:Problem,root?:string) {
           continue
         }
         const missing=err.stdout?.match(/File .([A-Za-z0-9-]+)\.sty. not found/)?.[1]
+        if(missing&&bundled) throw Error('Во встроенном TeX отсутствует пакет '+missing+'. Проверьте «Пакеты LaTeX».')
         if(missing) throw Error('В TeX Live не найден пакет '+missing+' ('+missing+'.sty). Установите его или проверьте список «Пакеты LaTeX».')
         const reason=err.stdout?.match(/(?:^|\n)(?:.*\.tex:\d+:|! ).*(?:\n.*){0,2}/)?.[0].trim()
-        throw Error('Не удалось собрать PDF. '+(reason||'Проверьте установку TeX Live и исходный текст.'))
+        throw Error('Не удалось собрать PDF. '+(reason||(bundled?'Проверьте исходный текст.':'Проверьте установку TeX Live и исходный текст.')))
       }
     }
     return await fs.readFile(join(cwd,'statement.pdf'))

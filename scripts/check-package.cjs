@@ -11,13 +11,28 @@ const tracked = execFileSync('git',['ls-files','-z','src','examples/sum'],{encod
 const expected = new Set(tracked.filter(n=>!n.endsWith('/problem.tex.ftl')).map(name=>name.replace(/^src\/(\w+)\.ts$/,'dist/$1.js')))
 const modules = Object.entries(lock.packages).filter(([name,p])=>name && !p.dev).map(([name])=>name+'/')
 const secret = /-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[\w]{36}|github_pat_\w{50}|AKIA[A-Z0-9]{16}|(?:api[_-]?(?:key|secret)|password|token)["']?\s*[:=]\s*['"][\w+./=-]{12,}/i
+const tex = path.join(resources,'tex')
+const staged = path.resolve('.work/runtime/tex')
+const entries = fs.readdirSync(tex,{recursive:true})
+assert.deepEqual(entries.sort(),fs.readdirSync(staged,{recursive:true}).sort())
+for (const name of entries) {
+  const file = path.join(tex,name)
+  if (fs.lstatSync(file).isDirectory()) continue
+  assert.ok(fs.lstatSync(file).isFile(),name)
+  assert.match(name,/^(?:inputs[\\/][\w.-]+\.(?:sty|def|cfg|tex|ldf|ltx|fd|cls|clo|ini|dfu|trsl|mkii)|[\w-]+\.(?:pfb|tfm|enc)|pdftex(?:\.(?:map|dll|exe))?|pdflatex\.fmt|texmf\.cnf|(?:kpathsealibw64|msvcr100)\.dll|LICENSE\.(?:TL|CTAN)|L?GPL-[.0-9]+|(?:lppl|OFL|NOTICE)\.txt)$/)
+  const data = fs.readFileSync(file)
+  if (!/^(pdftex|pdftex\.exe)$/.test(name) || process.platform==='linux')
+    assert.ok(data.equals(fs.readFileSync(path.join(staged,name))),name)
+  if (name.startsWith('inputs')) assert.ok(!secret.test(data.toString('utf8')),name)
+}
 const root = path.dirname(resources)
 for (const name of fs.readdirSync(root,{recursive:true})) {
   const relative = name.replaceAll('\\','/')
+  if (path.join(root,name)===path.join(tex,'pdftex.map')) continue
   assert.doesNotMatch(relative,/(^|\/)(?:test[s]?|scripts|node_modules|docs|examples|src|dist|cache|logs?|\.work|\.git|\.env|problem\.json)(?:$|\/)|\.(?:zip|log|map|ts|p12|pfx|pem|key)$/i)
 }
 for (const name of fs.readdirSync(resources)) {
-  assert.ok(['app.asar','apparmor-profile','elevate.exe','icon.icns','LICENSE.electron.txt','LICENSES.chromium.html'].includes(name)||/^[\w-]+\.lproj$/.test(name),name)
+  assert.ok(['tex','app.asar','apparmor-profile','elevate.exe','icon.icns','LICENSE.electron.txt','LICENSES.chromium.html'].includes(name)||/^[\w-]+\.lproj$/.test(name),name)
 }
 for (const entry of asar.listPackage(file)) {
   // ASAR walks directories using path.sep. Compare against Git only after lookup.

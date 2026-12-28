@@ -9,6 +9,10 @@ async function test() {
   const target = path.join(root, 'Задача.pdf')
   const {app,page,errors,close} = await launch()
   try {
+    if(process.env.POLYDESK_BINARY) await app.evaluate(({app})=>{
+      if(!app.isPackaged) throw Error('Ожидался установленный PolyDesk')
+      process.env.PATH=''
+    })
     await page.context().setOffline(true)
     const requests = []
     page.context().on('request', r => { if (/^https?:/.test(r.url())) requests.push(r.url()) })
