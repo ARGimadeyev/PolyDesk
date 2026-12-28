@@ -1,12 +1,15 @@
 import fs = require('node:fs/promises')
 import {join} from 'node:path'
+import {createHash} from 'node:crypto'
 import {tmpdir} from 'node:os'
 import {CreatedFiles} from './createdFiles'
 import {extractFiles,type EntryInfo,type Target} from './zipEntries'
 import type {MaterialPlan} from './materials'
 import {DOMParser,XMLSerializer,type Element} from '@xmldom/xmldom'
 
-export type TestPlan={path:string;files:Map<string,EntryInfo>;materials?:MaterialPlan;judging?:string;digests?:Map<string,string>}
+export type TestPlan=
+  | {staged?:false;path:string;files:Map<string,EntryInfo>;materials?:MaterialPlan;judging?:string;digests?:Map<string,string>}
+  | {staged:true;path:string;files:Map<string,string>;materials?:never;judging:string}
 export const testFile=/^\d{1,12}(?:\.a)?$/
 export const testGuide=[
   '# Тесты задачи','',
@@ -212,6 +215,28 @@ async function fillTests(root:string,plan:TestPlan){
   } finally {await fs.rm(temp,{recursive:true,force:true})}
 }
 
+// Recheck the staged bytes while copying, before publishing a baseline for them.
+async function installStaged(source:string,target:string,expected:string,written:CreatedFiles){
+  const input=await fs.open(source,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK)
+  try {
+    const changed=()=>Error('Файл теста изменился во время импорта.')
+    const stat=await input.stat()
+    if(!stat.isFile()||stat.size>512*1024**2) throw changed()
+    const output=await fs.open(target,'wx',0o600)
+    const initial=await output.stat({bigint:true})
+    const hash=createHash('sha256')
+    let size=0
+    try {
+      for await(const part of input.createReadStream()){
+        if((size+=part.length)>stat.size) throw changed()
+        hash.update(part)
+        await output.writeFile(part)
+      }
+    } finally {await output.close();await written.track(target,initial)}
+    if(hash.digest('hex')!==expected) throw changed()
+  } finally {await input.close()}
+}
+
 // Only create files owned by this import. Roll back those names on any read or CRC error.
 export async function installTests(root:string,plan?:TestPlan,source?:string,fillMissing=false){
   const copy=source?await entries(source):[]
@@ -231,6 +256,13 @@ export async function installTests(root:string,plan?:TestPlan,source?:string,fil
     if(!copy.includes('README.md')) await write('README.md',testGuide)
     if(plan?.judging) await write('judging.xml',plan.judging)
     if(!plan?.files.size) return
+    if(plan.staged){
+      for(const [name,digest] of plan.files){
+        if(!testFile.test(name)) throw Error('Неверное имя теста.')
+        await installStaged(join(plan.path,name),join(dir,name),digest,written)
+      }
+      return
+    }
     const targets=new Map<string,Target>()
     for(const [name,info] of plan.files){
       if(!testFile.test(name)) throw Error('Неверное имя теста.')

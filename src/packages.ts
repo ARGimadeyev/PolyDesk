@@ -7,12 +7,18 @@ import {DOMParser} from '@xmldom/xmldom'
 import {inputIds,inputWidth,parseJudging,type TestPlan} from './testFiles'
 
 type Package={id:number;revision:number;state:string;type:string}
-type Summary={revision:number;workingCopyRevision?:number;modified:boolean}
+type Summary={accessType?:string;revision:number;workingCopyRevision?:number;modified:boolean}
+export class NoPackageError extends Error {
+  constructor(readonly owner:boolean){
+    super('Нет готового пакета с тестами. Соберите полный пакет в Polygon и повторите поиск.')
+  }
+}
+
 export function readyPackage(items:Package[],problem:Summary) {
   const ready=items.filter(p=>p.state==='READY' && ['linux','windows'].includes(p.type.toLowerCase()) &&
     Number.isSafeInteger(p.id)&&p.id>0&&Number.isSafeInteger(p.revision)&&p.revision>0)
   const pkg=ready.sort((a,b)=>b.revision-a.revision || a.type.localeCompare(b.type) || b.id-a.id)[0]
-  if(!pkg) throw Error('Нет готового пакета с тестами. Соберите полный пакет в Polygon и повторите поиск.')
+  if(!pkg) throw new NoPackageError(problem.accessType==='OWNER')
   const working=problem.workingCopyRevision
   const type=pkg.type.toLowerCase()
   const detail=[

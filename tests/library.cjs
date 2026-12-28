@@ -351,6 +351,31 @@ async function test(){
       ['problem.saveTestGroup','125','tests',null,null,'B','A',null]
     ])
     assert.equal(await fs.readFile(path.join(folder,'02.a'),'utf8'),'ANSWER')
+    await app.evaluate(()=>{
+      globalThis.fetch=async url=>{
+        const method=url.split('/').pop()
+        const result={
+          'problems.list':[{id:126,name:'draft',owner:'me',revision:0,workingCopyRevision:0,modified:true,accessType:'OWNER'}],
+          'problem.packages':[],
+          'problem.info':{timeLimit:1000,memoryLimit:128},
+          'problem.statements':{russian:{name:'Без пакета',legend:'Рабочая копия',input:'a',output:'b'}},
+          'problem.files':{resourceFiles:[]},'problem.statementResources':[],'problem.solutions':[],
+          'problem.tests':[{index:1,manual:true,useInStatements:false,inputBase64:'NDIK'}],
+          'problem.viewTestGroup':[]
+        }[method]
+        if(!result) throw Error(method)
+        return Response.json({status:'OK',result})
+      }
+    })
+    await click('transfer')
+    await at('problemId').fill('126')
+    await click('download')
+    assert.equal(await text.inputValue(),'Рабочая копия')
+    assert.match(await at('alert').innerText(),/без ответов/i)
+    await click('tests')
+    await page.locator('.testText').first().waitFor()
+    assert.equal(await page.locator('.testText').first().textContent(),'42\n')
+    assert.equal(await fs.readFile(path.join(dir,'polygon-126/tests/01'),'utf8'),'42\n')
     assert.deepEqual(errors,[])
     console.log('OK: drafts, library, ZIP with tests, repeated download, switching isolated tasks')
   } finally {await close();await fs.rm(dir,{recursive:true,force:true})}

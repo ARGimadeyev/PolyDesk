@@ -1,5 +1,5 @@
 import {projectStatus,sameDisk,type TestSummary} from './projectStatus'
-import {compareSet,previewMapping,type MappingPlan,type RowMapping} from './testPull'
+import {compareSet,importWorkingSet,previewMapping,type MappingPlan,type RowMapping} from './testPull'
 import {selectedUpdates} from './testUpdate'
 import {TestHistory} from './testHistory'
 import fs = require('node:fs/promises')
@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os'
 import {join,basename} from 'node:path'
 import {supportedPackages} from './texPackages'
 import {allImages,fetchImages,pushImages,references,repairImages} from './imageSync'
-import {readImage,readResources,saveResources,type Resources} from './resources'
+import {imageName,readImage,readResources,saveResources,type Resources} from './resources'
 import {problemTex,previewKey,renderPdf} from './pdf'
 import {entries,installTests,inspectTests,testView,type TestPlan} from './testFiles'
 import {readTestSheet,saveTestSheet,type TestSheet} from './testEditor'
@@ -243,7 +243,7 @@ export class Workspace {
     if(plan.source!=='polygon'||!remote||identity!==plan.identity||remote.access!=='OWNER'||
       !(await this.store.binding(p.root,identity)).base) throw Error('Сначала сравните свою привязанную задачу.')
     const base=await this.store.testBase(p.root)
-    if(!base) throw Error('Общей версии тестов нет. Для сравнения нужен импорт полного пакета по ID.')
+    if(!base) throw Error('Общей версии тестов нет. Для сравнения нужен импорт с тестами по ID.')
     ensureDisk(plan.disk,await openProject(p.root))
     if(examplesChanged(request.draft,p)) throw Error('Сначала сохраните примеры.')
     if(action==='mapTests'){
@@ -488,38 +488,61 @@ export class Workspace {
     return {kind:'archive' as const,count,revision:plan.revision}
   }
   private async importWithTests(api:Polygon,identity:string,existing?:{project:Project;revision:number|null}){
-    const plan=await api.packageInfo()
+    const {checkImportTests,keepPackage,NoPackageError}=await import('./packages.js')
+    const plan=await api.packageInfo().catch(error=>{
+      if(!(error instanceof NoPackageError)||!error.owner||existing) throw error
+      return undefined
+    })
     const remote=await api.read()
-    if(plan.revision!==remote.revision||remote.working!==remote.revision||remote.modified!==false)
-      throw Error('Для импорта нужен готовый пакет текущей ревизии без правок в рабочей копии. Пакет r'+plan.revision+
-        ', задача r'+remote.revision+'. Проверьте рабочую копию и соберите полный пакет в Polygon.')
+    const current=plan&&plan.revision===remote.revision&&remote.working===remote.revision&&remote.modified===false
+    if(!current&&(existing||remote.access!=='OWNER'||remote.working!==remote.revision))
+      throw Error('Для импорта нужен готовый пакет текущей ревизии без правок в рабочей копии. '+
+        (plan?'Пакет r'+plan.revision+', ':'')+'задача r'+remote.revision+'. Проверьте рабочую копию в Polygon.')
     if(existing&&existing.revision!==remote.revision)
       throw Error('Общая ревизия отличается от пакета. Сравните задачу с Polygon перед загрузкой тестов.')
     const temp=await fs.mkdtemp(join(tmpdir(),'polydesk-package-'))
     const file=join(temp,'package.zip')
     try {
-      const count=await api.downloadPackage(plan,file)
-      const {readArchive}=await import('./archive.js')
-      const {checkImportTests,keepPackage}=await import('./packages.js')
-      const {tests,data,revision,resources}=await readArchive(file)
-      if(revision!==remote.revision) throw Error('Ревизия архива не совпадает с задачей.')
-      checkImportTests(tests,count)
-      if(remote.access==='OWNER'){
-        const list=await api.call('problem.tests',{problemId:String(remote.id),testset:'tests',noInputs:'true'})
-        importSamples(tests,data.examples,list as Parameters<typeof importSamples>[2])
+      let tests:TestPlan,examples:Project['data']['examples'],message:string
+      let resources:Resources=new Map(),templates:string[]|undefined
+      let recheck:(()=>Promise<void>)|undefined
+      if(current){
+        const count=await api.downloadPackage(plan,file)
+        const {readArchive}=await import('./archive.js')
+        const archive=await readArchive(file)
+        if(archive.revision!==remote.revision) throw Error('Ревизия архива не совпадает с задачей.')
+        tests=archive.tests
+        examples=archive.data.examples
+        resources=archive.resources
+        templates=archive.data.book?.packages
+        checkImportTests(tests,count)
+        if(remote.access==='OWNER'){
+          const list=await api.call('problem.tests',{problemId:String(remote.id),testset:'tests',noInputs:'true'})
+          importSamples(tests,examples,list as Parameters<typeof importSamples>[2])
+        }
+        tests.digests=new Map()
+        const editable=[...tests.files.keys()].filter(name=>!name.endsWith('.a')).length
+        message='Импортировано тестов: '+editable+'. Дополнительных файлов: '+(tests.materials?.entries.size??0)+'.'
+      } else {
+        const working=await importWorkingSet(api,remote,temp)
+        tests=working.tests
+        examples=working.examples
+        recheck=working.recheck
+        message='Из рабочей копии Polygon импортировано тестов: '+working.count+'. '+
+          (working.hasAnswers?'':'Без ответов — нет основного решения. ')+'ZIP и материалы пакета не загружены.'
       }
-      tests.digests=new Map()
-      const editable=[...tests.files.keys()].filter(name=>!name.endsWith('.a')).length
-      let message='Импортировано тестов: '+editable+'. Дополнительных файлов: '+(tests.materials?.entries.size??0)+'.'
       if(!existing){
         if(remote.book) try {
-          const packages=data.book?.packages?.length?data.book.packages:await api.statementPackages()
+          const packages=templates?.length?templates:await api.statementPackages()
           if(packages.length) remote.book.packages=packages
         } catch {message+=' Не удалось прочитать statements.ftl. Проверьте пакеты LaTeX через «+».'}
-        await fetchImages(api,allImages(remote.data,remote.book),resources)
+        const names=allImages(remote.data,remote.book)
+        if(!current) for(const name of await api.imageNames()) if(imageName.test(name)) names.add(name)
+        await fetchImages(api,names,resources)
       }
+      await recheck?.()
       if(!sameRemote(remote,await api.read())) throw Error('Во время загрузки задача изменилась. Повторите импорт.')
-      const project=existing?.project??await this.createLocal({...remote.data,printSections:remote.printSections,book:remote.book,examples:data.examples},
+      const project=existing?.project??await this.createLocal({...remote.data,printSections:remote.printSections,book:remote.book,examples},
         undefined,tests,'polygon-'+remote.id,resources)
       if(existing){
         ensureDisk(project,await openProject(project.root))
@@ -540,10 +563,10 @@ export class Workspace {
         message+=' Не удалось сохранить снимок тестов для сравнения.'
       }
       message+=await this.rememberTests(project)
-      try {message+=' Исходный пакет: '+await keepPackage(file,project.root,remote.id,remote.revision)+'.'}
+      if(current) try {message+=' Исходный пакет: '+await keepPackage(file,project.root,remote.id,remote.revision)+'.'}
       catch {message+=' Не удалось сохранить исходный ZIP. Скачайте его отдельно.'}
       return {project,remote,message}
-    } finally {await fs.unlink(file).catch(()=>{});await fs.rmdir(temp).catch(()=>{})}
+    } finally {await fs.rm(temp,{recursive:true,force:true})}
   }
   private async download(auth?:Credentials) {
     if(!auth || !/^[1-9]\d{0,14}$/.test(auth.id)) throw Error('Укажите ID задачи.')

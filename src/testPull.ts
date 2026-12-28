@@ -1,4 +1,4 @@
-import {apiDisplay,describeSample,examplesFor,linkExamples,sampleArgs,type ApiDisplay} from './testSamples'
+import {apiDisplay,describeSample,examplesFor,initialExamples,linkExamples,sampleArgs,type ApiDisplay} from './testSamples'
 import {examplesChanged,openProject,saveProject} from './project'
 import fs = require('node:fs/promises')
 import {tmpdir} from 'node:os'
@@ -70,23 +70,33 @@ function identities(base:TestSnapshot,ids:string[],size:number,offset:number){
   })
 }
 
-async function fetchSet(api:Api,remote:Remote,root:string,width:number,base:TestSnapshot,mapping?:RowMapping|'preview',afterWrite=false){
+async function downloadSet(api:Api,remote:Remote,root:string,width:number,base?:TestSnapshot,afterWrite=false){
   // Restoring the last changed field makes a Polygon working copy clean again.
   const modified=await checkOwner(api,remote,afterWrite?null:remote.modified)
+  // Never treat a missing answer as normal when the baseline already contains answers.
+  const checkSolutions=!base||!base.files.some(([name])=>name.endsWith('.a'))
   async function metadata(){
     const tests=await api.call('problem.tests',{...params(remote),noInputs:'false'}) as ApiTest[]
     if(!Array.isArray(tests)||tests.length>100000) throw invalid()
+    if(!base&&!tests.length) throw Error('В наборе tests нет тестов. Задача не импортирована.')
+    // A draft without a main solution has inputs but no generated answers.
+    let solutions:{tag:string}[]|undefined
+    if(checkSolutions){
+      solutions=await api.call('problem.solutions',{problemId:String(remote.id)}) as {tag:string}[]
+      if(!Array.isArray(solutions)||solutions.some(s=>typeof s?.tag!=='string')) throw invalid()
+    }
     const script=tests.some(t=>!t.manual)?await api.generationScript():undefined
     let groups:ApiGroup[]
     try {groups=await api.call('problem.viewTestGroup',params(remote)) as ApiGroup[]}
     catch(e){
-      if(!(e instanceof GroupsDisabledError)||base.groups.length||tests.some(t=>t.group)) throw e
-      return {tests,groups:[],disabled:true,script}
+      if(!(e instanceof GroupsDisabledError)||base?.groups.length||tests.some(t=>t.group)) throw e
+      return {tests,groups:[],disabled:true,script,solutions}
     }
     if(!Array.isArray(groups)||new Set(groups.map(g=>g.name)).size!==groups.length) throw invalid()
-    return {tests,groups,disabled:false,script}
+    return {tests,groups,disabled:false,script,solutions}
   }
   const first=await metadata()
+  const hasAnswers=first.solutions===undefined||first.solutions.some(s=>s.tag==='MA')
   const rows:Row[]=[],dir=join(root,'tests')
   await fs.mkdir(dir)
   let total=0
@@ -101,22 +111,45 @@ async function fetchSet(api:Api,remote:Remote,root:string,width:number,base:Test
       if(bytes.toString('base64')!==t.inputBase64) throw invalid()
       await fs.writeFile(input,bytes,{flag:'wx',mode:0o600})
     } else await api.saveTestData(t.index,false,input)
-    await api.saveTestData(t.index,true,input+'.a')
-    total+=(await fs.stat(input)).size+(await fs.stat(input+'.a')).size
+    if(hasAnswers) await api.saveTestData(t.index,true,input+'.a')
+    total+=(await fs.stat(input)).size+(hasAnswers?(await fs.stat(input+'.a')).size:0)
     if(total>4*1024**3) throw Error('Размер набора Polygon превышает 4 ГиБ.')
     rows.push({...apiDisplay(t),id,group:t.group??'',points:String(t.points??''),sample:t.useInStatements,
       description:t.description??'',method:t.manual?'manual':'generated',cmd:t.manual?'':t.scriptLine!})
   }
-  const points=new Map(base.groups.map(g=>[g.name,g.points]))
+  const points=new Map(base?.groups.map(g=>[g.name,g.points]))
   const groups=first.groups.map(g=>{
     if(!g.name||!Array.isArray(g.dependencies)||g.dependencies.some(x=>typeof x!=='string')) throw invalid()
     // viewTestGroup does not expose a numeric group score. Do not clear the local value.
     return {name:g.name,id:g.name,points:points.get(g.name)??'',dependencies:g.dependencies,
       feedbackPolicy:g.feedbackPolicy.toLowerCase(),pointsPolicy:g.pointsPolicy.toLowerCase().replace('_','-')}
   })
-  if(!equal(first,await metadata())) throw stale()
-  await checkOwner(api,remote,modified)
+  const recheck=async()=>{if(!equal(first,await metadata())) throw stale()}
+  // First import checks the complete set once the statement resources have arrived.
+  if(base){
+    await recheck()
+    await checkOwner(api,remote,modified)
+  }
   const files=(await testDisk(root)).files
+  if(files.size!==rows.length*(hasAnswers?2:1)) throw stale()
+  return {first,modified,rows,groups,files,dir,hasAnswers,recheck}
+}
+
+export async function importWorkingSet(api:Api,remote:Remote,root:string){
+  const {rows,groups,files,dir,hasAnswers,recheck}=await downloadSet(api,remote,root,2)
+  const {timeLimitMs,memoryLimitMb}=remote.data
+  const node=parseJudging('<judging><testset name="tests"><time-limit>'+timeLimitMs+'</time-limit>'+
+    '<memory-limit>'+memoryLimitMb*1048576+'</memory-limit><input-path-pattern>tests/%02d</input-path-pattern>'+
+    '<answer-path-pattern>tests/%02d.a</answer-path-pattern></testset></judging>')
+  const judging=sheetXml({...parseTestSet(node,[]),ids:[]},{revision:'',
+    rows:rows.map(r=>({...r,id:''})),groups:groups.map(g=>({...g,id:''}))})
+  if(Buffer.byteLength(judging)>16*1024**2) throw Error('Размер judging.xml превышает 16 МиБ.')
+  const examples=await initialExamples(rows,dir,hasAnswers)
+  return {tests:{staged:true as const,path:dir,files,judging},examples,count:rows.length,hasAnswers,recheck}
+}
+
+async function fetchSet(api:Api,remote:Remote,root:string,width:number,base:TestSnapshot,mapping?:RowMapping|'preview',afterWrite=false){
+  const {first,modified,rows,groups,files,dir,recheck}=await downloadSet(api,remote,root,width,base,afterWrite)
   const rawHash=hash(JSON.stringify([...files]))
   const inputs=new Set<string>(),answers=new Set<string>()
   for(const [name,key] of base.files) (name.endsWith('.a')?answers:inputs).add(key)
@@ -144,7 +177,6 @@ async function fetchSet(api:Api,remote:Remote,root:string,width:number,base:Test
     }
     if(score(old.points)===score(rows[i].points)) rows[i].points=old.points
   }
-  const recheck=async()=>{if(!equal(first,await metadata())) throw stale()}
   // Include statement overrides and unknown fields in post-write verification.
   // The text view of an input is lossy. Its exact bytes are checked via files.
   const extras={

@@ -32,9 +32,9 @@ export function importSamples(plan:TestPlan,examples:Project['data']['examples']
   if(changed) plan.judging=sheetXml({...state,ids},sheet)
 }
 
-// Take the baseline from the validated archive stream, never from editable files.
+// Use the verified archive stream or private staging area, never editable files.
 export function packageSnapshot(plan:TestPlan,revision:number){
-  const files=plan.digests
+  const files=plan.staged?plan.files:plan.digests
   if(!plan.judging||!files||files.size!==plan.files.size) throw Error('Нет полного снимка тестов.')
   const ids=inputIds([...files.keys()])
   const metadata=testMetadata(ids,parseTestSet(parseJudging(plan.judging),ids))

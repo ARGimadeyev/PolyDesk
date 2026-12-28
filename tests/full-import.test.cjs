@@ -77,6 +77,108 @@ test('ошибка пакета, неполный набор и смена ре�
   assert.deepEqual(await fs.readdir(folder),[])
 })
 
+async function workingCopy(t){
+  const f=await setup(t)
+  const {api,remote}=f
+  const {Polygon}=require('../dist/polygon')
+  Object.assign(remote,{owner:'me',access:'OWNER',name:'sum',revision:0,working:0,modified:true})
+  const rows=[
+    {index:1,manual:true,useInStatements:true,inputBase64:'MSAyDQo=',group:'A',outputForStatement:'three',interactionLogForStatement:'log'},
+    {index:3,manual:false,useInStatements:false,scriptLine:'gen 7',group:'B',points:2.5}
+  ]
+  const groups=['A','B'].map((name,i)=>({name,pointsPolicy:'EACH_TEST',feedbackPolicy:'COMPLETE',dependencies:i?['A']:[]}))
+  const solutions=[{tag:'MA'}]
+  const packages=[]
+  const client=new Polygon({id:'5',key:'fake',secret:'fake'})
+  api.packageInfo=(...args)=>client.packageInfo(...args)
+  client.summary=api.summary=async()=>({owner:'me',accessType:remote.access,id:5,name:'sum',revision:remote.revision,
+    workingCopyRevision:remote.working,modified:remote.modified})
+  client.call=api.call=async method=>{
+    const values={'problem.packages':packages,'problem.tests':rows,'problem.viewTestGroup':groups,'problem.solutions':solutions}
+    assert.ok(Object.hasOwn(values,method),'Неожиданный вызов '+method)
+    return structuredClone(values[method])
+  }
+  api.generationScript=async()=>'gen 7 > 3'
+  api.imageNames=async()=>new Set()
+  api.saveTestData=async(index,answer,file)=>{
+    const bytes=answer?{1:'3\r\n',3:'7\n'}[index]:index===3?Buffer.from([255,0,13,10]):undefined
+    await fs.writeFile(file,bytes,{flag:'wx'})
+  }
+  return {...f,rows,solutions,packages}
+}
+
+test('импорт рабочей копии r0 без пакета сохраняет пары, показ примера, группы и базу',async t=>{
+  const {workspace,download,root}=await workingCopy(t)
+  const {data,warning}=await download()
+  assert.match(warning,/рабочей копии/)
+  assert.deepEqual(data.examples,[{input:'1 2\r\n',output:'three',interactionLog:'log'}])
+  const dir=join(root,'tests')
+  assert.equal(await fs.readFile(join(dir,'01.a'),'utf8'),'3\r\n')
+  assert.deepEqual(await fs.readFile(join(dir,'02')),Buffer.from([255,0,13,10]))
+  assert.equal(await fs.readFile(join(dir,'02.a'),'utf8'),'7\n')
+  const {openProject}=require('../dist/project')
+  const {readTestSheet}=require('../dist/testEditor')
+  const project=await openProject(root)
+  const {exportArchive,readArchive}=require('../dist/archive')
+  const archive=join(root,'local.zip')
+  await exportArchive(project,archive)
+  assert.deepEqual((await readArchive(archive)).data.examples,data.examples)
+  const sheet=await readTestSheet(project)
+  assert.deepEqual(sheet.groups[1].dependencies,['A'])
+  assert.deepEqual(sheet.rows[1],{id:'02',method:'generated',cmd:'gen 7',sample:false,points:'2.5',group:'B',description:''})
+  const audit=await workspace.handle('checkTests',{draft:data})
+  assert.equal(audit.revision,0)
+  assert.deepEqual(audit.differences,[])
+  await fs.writeFile(join(dir,'01'),'IDE')
+  assert.equal((await download()).kind,'existing')
+  assert.equal(await fs.readFile(join(dir,'01'),'utf8'),'IDE')
+})
+
+test('без основного решения импортирует входы и не создаёт пустые ответы или устаревший ZIP',async t=>{
+  const {download,root,packages,solutions,remote,workspace}=await workingCopy(t)
+  remote.revision=remote.working=8
+  packages.push({id:42,revision:7,type:'linux',state:'READY'})
+  solutions.length=0
+  const {warning,data}=await download()
+  assert.match(warning,/без ответов/i)
+  assert.equal(data.examples[0].output,'three')
+  assert.deepEqual((await fs.readdir(join(root,'tests'))).sort(),['01','02','README.md','judging.xml'])
+  assert.ok(!(await fs.readdir(root)).some(name=>name.endsWith('.zip')))
+  const request={draft:data,auth:{id:'5'}}
+  await workspace.handle('polygon',request)
+  const report=await workspace.handle('compareTests',request)
+  assert.deepEqual(report.theirs,[])
+  assert.deepEqual(report.mine,[])
+})
+
+test('сбой ответа, пустой набор и изменение рабочей копии во время импорта не оставляют проект',async t=>{
+  const {api,folder,rows,download}=await workingCopy(t)
+  const save=api.saveTestData
+  api.saveTestData=async()=>{throw Error('Сбой сети')}
+  await assert.rejects(download(),/Сбой сети/)
+  api.saveTestData=async(...args)=>{await save(...args);rows[0].description='changed'}
+  await assert.rejects(download(),/изменился/)
+  rows.length=0
+  await assert.rejects(download(),/нет тестов/i)
+  assert.deepEqual(await fs.readdir(folder),[])
+})
+
+test('подмена временного входа после сверки останавливает импорт рабочей копии с откатом',async t=>{
+  const {api,download,folder}=await workingCopy(t)
+  const save=api.saveTestData
+  let input
+  api.saveTestData=async(index,answer,file)=>{
+    await save(index,answer,file)
+    if(!answer) input=file
+  }
+  api.imageNames=async()=>{
+    await fs.writeFile(input,'replaced')
+    return new Set()
+  }
+  await assert.rejects(download(),/изменил/)
+  assert.deepEqual(await fs.readdir(folder),[])
+})
+
 test('старая привязка без тестов пополняется без изменения локального условия, примеров и исходного ZIP',async t=>{
   const {workspace,remote,download,root,api,file}=await setup(t)
   const project=await createProject(root,{...remote.data,legend:'Из IDE',examples:[{input:'4',output:'5'}]})

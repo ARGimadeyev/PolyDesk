@@ -127,7 +127,9 @@ export async function readArchive(path:string) {
     if(!files.has(k+'.a')) throw Error('Отсутствует ответ к примеру '+k)
     const input=files.get(k)!,output=files.get(k+'.a')!
     const pair=pairs[i]
-    return pair&&pair.input===input&&pair.output===output?pair:{input,output}
+    // Section files are normalized to LF, but JSON keeps escaped CRLF and the interaction log.
+    const matches=(value:unknown,text:string)=>typeof value==='string'&&value.replace(/\r\n/g,'\n')===text
+    return pair&&matches(pair.input,input)&&matches(pair.output,output)?pair:{input,output}
   })
   if(!samples.length) for(const pair of pairs) {
     if(typeof pair.input!=='string'||typeof pair.output!=='string') throw Error('Некорректный пример.')

@@ -13,7 +13,7 @@ class RateLimitError extends Error {
   constructor(){super('Polygon · HTTP 429. Слишком много запросов. Подождите и сравните задачу заново.')}
 }
 const retryReads=new Set(['problems.list','problem.info','problem.statements','problem.tests',
-  'problem.viewTestGroup','problem.testInput','problem.testAnswer','problem.packages'])
+  'problem.viewTestGroup','problem.testInput','problem.testAnswer','problem.packages','problem.solutions'])
 // Workspace creates a new client for each action. Reserve list requests across
 // clients so switching from comparison to Pull cannot burst ownership checks.
 let nextList=0
@@ -93,7 +93,8 @@ export class Polygon {
     try {
       response=await fetch('https://polygon.codeforces.com/api/'+method,{
         method:'POST',body,redirect:'error',
-        signal:AbortSignal.timeout(method==='problem.package'?300000:25000),credentials:'omit'
+        signal:AbortSignal.timeout(method==='problem.package'?300000:
+          method==='problem.testInput'||method==='problem.testAnswer'?120000:25000),credentials:'omit'
       })
     } catch(error){throw transportError(error,method)}
     if(response.status===429){

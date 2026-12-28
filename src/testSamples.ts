@@ -109,6 +109,37 @@ export function linkExamples(p:Project,rows:Row[],files:Map<string,string>,base:
   return true
 }
 
+function sampleReader(){
+  let total=0
+  return async(file:string,fallback?:string)=>{
+    const stat=await fs.lstat(file)
+    if(!stat.isFile()||(total+=stat.size)>8*1024**2) throw Error('Нужны текстовые примеры до 8 МиБ.')
+    const bytes=await fs.readFile(file)
+    try {
+      const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes)
+      if(text.includes('\0')) throw Error('Двоичный тест.')
+      return text
+    } catch {
+      // An existing printable example is safe to retain for a binary replacement.
+      if(fallback!==undefined) return fallback
+      throw Error('Для двоичного теста задайте текст примера.')
+    }
+  }
+}
+
+export async function initialExamples(rows:Row[],dir:string,answers:boolean){
+  const read=sampleReader(),examples=[]
+  for(const {id,sample,display} of rows){
+    if(!sample) continue
+    if(!answers&&display?.output===undefined)
+      throw Error('Для примера '+id+' нужен ответ. Задайте вывод примера или основное решение в Polygon.')
+    examples.push({input:display?.input??await read(join(dir,id)),
+      output:display?.output??await read(join(dir,id+'.a')),
+      ...(display?.log!==undefined&&{interactionLog:display.log})})
+  }
+  return examples
+}
+
 // Read defaults only for explicitly visible tests. Never read a hidden pair into the statement.
 export async function examplesFor(p:Project,old:Row[],rows:Row[],path:(row:Row,i:number,key:'input'|'output')=>string|undefined,
   refresh?:(row:Row,i:number,key:'input'|'output')=>boolean){
@@ -122,7 +153,7 @@ export async function examplesFor(p:Project,old:Row[],rows:Row[],path:(row:Row,i
   const examples=[],exampleSources=[],exampleExtras=[]
   const extras=snapshotExamples(p,p.data)
   let logsChanged=false
-  let total=0
+  const read=sampleReader()
   for(const [i,row] of rows.entries()){
     if(!row.sample) continue
     const source=positions.get(row.id)
@@ -135,17 +166,7 @@ export async function examplesFor(p:Project,old:Row[],rows:Row[],path:(row:Row,i
       else {
         const file=path(row,i,key)
         if(!file) throw Error('Сначала подготовьте вход и ответ или задайте текст примера.')
-        const stat=await fs.lstat(file)
-        if(!stat.isFile()||(total+=stat.size)>8*1024**2) throw Error('Нужны текстовые примеры до 8 МиБ.')
-        const bytes=await fs.readFile(file)
-        try {
-          pair[key]=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes)
-          if(pair[key].includes('\0')) throw Error('Двоичный тест.')
-        } catch {
-          if(!changedDefault||source===undefined) throw Error('Для двоичного теста задайте текст примера.')
-          // An existing printable example is safe to retain for a binary replacement.
-          pair[key]=p.data.examples[source][key]
-        }
+        pair[key]=await read(file,changedDefault&&source!==undefined?p.data.examples[source][key]:undefined)
       }
     }
     const extra=source===undefined?null:extras?.[source]??null
