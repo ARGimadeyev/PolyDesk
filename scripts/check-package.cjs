@@ -20,11 +20,13 @@ for (const name of fs.readdirSync(resources)) {
   assert.ok(['app.asar','apparmor-profile','elevate.exe','icon.icns','LICENSE.electron.txt','LICENSES.chromium.html'].includes(name)||/^[\w-]+\.lproj$/.test(name),name)
 }
 for (const entry of asar.listPackage(file)) {
-  const name = entry.slice(1).replaceAll('\\','/')
-  const info = asar.statFile(file,name)
+  // ASAR walks directories using path.sep. Compare against Git only after lookup.
+  const native = entry.slice(1)
+  const info = asar.statFile(file,native,false)
+  const name = native.replaceAll('\\','/')
   if (info.files) continue
   assert.ok(!info.link && !info.unpacked && info.size<8*1024**2,name)
-  const bytes = asar.extractFile(file,name)
+  const bytes = asar.extractFile(file,native,false)
   if (name==='package.json') {
     const meta = JSON.parse(bytes)
     assert.equal(meta.version,pkg.version)
