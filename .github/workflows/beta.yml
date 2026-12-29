@@ -9,6 +9,8 @@ permissions:
 
 jobs:
   test:
+    if: >-
+      !contains(github.event.head_commit.message, 'Verify-Beta-Run: ')
     runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
@@ -26,6 +28,8 @@ jobs:
           xvfb-run -a npm run test:all
 
   fixture:
+    if: >-
+      !contains(github.event.head_commit.message, 'Verify-Beta-Run: ')
     runs-on: ubuntu-22.04
     timeout-minutes: 25
     steps:
@@ -187,24 +191,47 @@ jobs:
           retention-days: 3
 
   draft:
-    if: github.ref == 'refs/heads/beta-release'
+    if: >-
+      always() && !cancelled() && github.ref == 'refs/heads/beta-release' &&
+      ((needs.test.result == 'success' && needs.build.result == 'success') ||
+       (needs.test.result == 'skipped' && needs.build.result == 'skipped' &&
+        contains(github.event.head_commit.message, 'Verify-Beta-Run: ')))
     needs: [test, build]
     concurrency: polydesk-beta-draft
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Identify the original build for a draft check
+        if: needs.test.result == 'skipped'
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run=$(git log -1 --format='%(trailers:key=Verify-Beta-Run,valueonly)')
+          [[ "$run" =~ ^[0-9]+$ ]]
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq \
+            'select(.head_branch=="beta-release" and .path==".github/workflows/beta.yml" and .event=="push") | .head_sha')
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          git merge-base --is-ancestor "$sha" HEAD
+          git diff --exit-code --stat "$sha" HEAD -- . ':!docs/changes.md' ':!docs/release.md' ':!scripts/draft.sh' ':!.github/workflows/beta.yml'
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.previous.outputs.run || github.run_id }}
           pattern: installers-*
           merge-multiple: true
           path: installers
-      - name: Create unpublished prerelease
+      - name: Verify or create unpublished prerelease
         env:
           GH_TOKEN: ${{ github.token }}
+          VERIFY_SHA: ${{ steps.previous.outputs.sha }}
         run: bash scripts/draft.sh
