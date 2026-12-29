@@ -6,7 +6,7 @@
 
 <p align="center">
   Редактор олимпиадных задач для Linux, Windows и macOS<br>
-  <a href="docs/README.md">Документация</a> · <a href="docs/beta.md">Что входит в Beta</a> · <a href="examples/sum/">Пример задачи</a>
+  <a href="https://github.com/ARGimadeyev/PolyDesk/releases/tag/v0.3.0-beta.1"><strong>Скачать Beta</strong></a> · <a href="docs/README.md">Документация</a> · <a href="examples/sum/">Пример задачи</a>
 </p>
 
 Пишите условия, готовьте тесты и собирайте PDF без интернета. Задача хранится в обычной папке, которую можно открыть в IDE, добавить в Git или перенести на другой компьютер.
@@ -30,7 +30,9 @@
 
 ## Установка Beta
 
-Выберите файл в [GitHub Releases](https://github.com/ARGimadeyev/PolyDesk/releases/tag/v0.3.0-beta.1) и сверьте его SHA-256 с `SHA256SUMS`. Установщик Windows пока без цифровой подписи. На macOS у приложения локальная подпись без нотариализации. Если система блокирует запуск, дождитесь подписанной сборки. Не отключайте защиту.
+Выберите файл в [GitHub Releases](https://github.com/ARGimadeyev/PolyDesk/releases/tag/v0.3.0-beta.1) и сверьте его SHA-256 с `SHA256SUMS`. [Возможности и ограничения Beta](docs/beta.md)
+
+Установщик Windows пока без цифровой подписи. На macOS у приложения локальная подпись без нотариализации. Если система блокирует запуск, дождитесь подписанной сборки. Не отключайте защиту.
 
 | Система | Файл | Установка |
 | --- | --- | --- |
@@ -49,15 +51,3 @@
 - macOS — `shasum -a 256 файл.dmg`
 
 </details>
-
-## Установка для разработки
-
-Для запуска из исходников нужны Node.js 22.12+ и npm. Для сборки PDF настройте [pdfLaTeX](docs/pdf.md#для-разработки).
-
-```sh
-npm ci
-npx --no-install install-electron
-npm start
-```
-
-Полная проверка — `npm run test:all`. [Карта проекта](docs/architecture.md) · [Правила разработки](AGENTS.md) · [План](docs/roadmap.md)

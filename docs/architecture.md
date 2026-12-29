@@ -37,7 +37,7 @@
 
 | Область | Файлы и ответственность |
 | --- | --- |
-| Запуск | [package.json](../package.json) задаёт команды. [tsconfig.json](../tsconfig.json) компилирует TypeScript из `src` в `dist`. [PolyDesk](../PolyDesk) запускает готовую сборку на Linux. |
+| Запуск | [package.json](../package.json) задаёт команды. [tsconfig.json](../tsconfig.json) компилирует TypeScript из `src` в `dist`. [launch-linux.sh](../scripts/launch-linux.sh) запускает локальную сборку на Linux. |
 | Основное окно | [main.ts](../src/main.ts) создаёт окно, проверяет отправителя IPC и состояние закрытия. [preload.ts](../src/preload.ts) предоставляет разрешённые действия через `window.desk`. |
 | Оформление | [polydesk.png](../src/polydesk.png) — один локальный знак для боковой панели, окон Electron и Dock на macOS. В Linux идентификатор из [package.json](../package.json) соответствует пользовательскому ярлыку `polydesk.desktop`. [palette.css](../src/palette.css) задаёт общие цвета для редактора и панели предпросмотра. [theme.ts](../src/theme.ts) хранит выбор системы, светлой или тёмной темы в appearance.json профиля и восстанавливает nativeTheme перед открытием окна. [Шрифты и лицензии](../src/fonts/) поставляются локально. Содержимое PDF от темы не зависит. Загрузку знака и цвета проверяют [window.cjs](../tests/window.cjs) и [preview.cjs](../tests/preview.cjs). |
 | Редактор | [index.html](../src/index.html), [style.css](../src/style.css), [editor.ts](../src/editor.ts) отвечают за поля, панели, команды и таймер сохранения. [languages.ts](../src/languages.ts) переключает переводы и вставляет разделы и таблицы. [languages.cjs](../tests/languages.cjs) проверяет запись, историю и ZIP. [examples.ts](../src/examples.ts) перемещает целую пару с индексом исходных полей; [window.cjs](../tests/window.cjs) проверяет восстановление после перезапуска, [preview.cjs](../tests/preview.cjs) — порядок в PDF с Poppler. [comparison.ts](../src/comparison.ts) показывает различия, конфликты и результат выбора. |
@@ -135,7 +135,7 @@ Workspace передаёт системный путь Documents в [Library.ens
 
 ## Где проверять изменения
 
-После [установки](../README.md#установка-для-разработки) запускайте из корня. [Команды](../package.json) используют [один список](../tests/run.cjs). Каждый запуск сначала вызывает локальный TypeScript по [tsconfig](../tsconfig.json), останавливается при ошибке сборки или устаревшем JS без исходника, затем выполняет файлы по очереди в отдельных процессах. Не редактируйте исходники между частями прогона.
+После [установки](README.md#установка-для-разработки) запускайте из корня. [Команды](../package.json) используют [один список](../tests/run.cjs). Каждый запуск сначала вызывает локальный TypeScript по [tsconfig](../tsconfig.json), останавливается при ошибке сборки или устаревшем JS без исходника, затем выполняет файлы по очереди в отдельных процессах. Не редактируйте исходники между частями прогона.
 
 - `npm run test:only -- test-editor.test test-files.test full-import.test insert` — пример выборки по индексу. Можно передать одно имя. `languages` и `languages.test` различаются.
 - `npm test` — Node и диалог сохранения в VM. [full-import.test.cjs](../tests/full-import.test.cjs) подменяет Electron и API при проверке Workspace, требует установленного модуля Electron. Для ядра оставлять независимые тесты.
