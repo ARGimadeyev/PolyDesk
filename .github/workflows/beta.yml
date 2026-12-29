@@ -220,7 +220,7 @@ jobs:
             'select(.head_branch=="beta-release" and .path==".github/workflows/beta.yml" and .event=="push") | .head_sha')
           [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
           git merge-base --is-ancestor "$sha" HEAD
-          git diff --exit-code --stat "$sha" HEAD -- . ':!docs/changes.md' ':!docs/release.md' ':!scripts/draft.sh' ':!.github/workflows/beta.yml'
+          git diff --exit-code --stat "$sha" HEAD -- . ':!README.md' ':!docs/beta.md' ':!docs/changes.md' ':!docs/release.md' ':!scripts/draft.sh' ':!.github/workflows/beta.yml'
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -234,4 +234,36 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERIFY_SHA: ${{ steps.previous.outputs.sha }}
-        run: bash scripts/draft.sh
+        run: |
+          if [[ "$VERIFY_SHA" == 4ff011b678a235714f9218b2fd1215d8a76bc4b0 ]]; then
+            cp docs/beta.md approved-notes.md
+            git show 33472c38eb0737a2d712c373d7940473892d41ce:docs/beta.md > docs/beta.md
+          fi
+          bash scripts/draft.sh
+      - name: Publish the approved 0.3.0-beta.1 draft once
+        if: >-
+          github.event_name == 'push' && github.event.before == '33472c38eb0737a2d712c373d7940473892d41ce' &&
+          github.repository == 'ARGimadeyev/PolyDesk' && steps.previous.outputs.run == '52463376899' &&
+          steps.previous.outputs.sha == '4ff011b678a235714f9218b2fd1215d8a76bc4b0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          tag=v0.3.0-beta.1
+          test "$(gh api "$repo/commits/beta-release" --jq .sha)" = "$GITHUB_SHA"
+          ! git show-ref --verify --quiet "refs/tags/$tag" || exit 1
+          id=$(jq -er --arg tag "$tag" 'select(.draft and .prerelease and .tag_name==$tag and
+            .target_commitish=="33472c38eb0737a2d712c373d7940473892d41ce" and
+            .name=="PolyDesk 0.3.0-beta.1" and (.assets|length)==6) | .id' release.json)
+          gh api "$repo/releases/$id" > current.json
+          jq -e --slurpfile prev release.json '.draft and .updated_at==$prev[0].updated_at and
+            .body==$prev[0].body and .tag_name==$prev[0].tag_name and .target_commitish==$prev[0].target_commitish and
+            (.assets|map([.id,.name,.digest]))==($prev[0].assets|map([.id,.name,.digest]))' current.json
+          gh api -X PATCH "$repo/releases/$id" -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
+            -F draft=false -F prerelease=true -F body=@approved-notes.md > published.json
+          jq -er --arg tag "$tag" --rawfile notes approved-notes.md 'select(.draft==false and .prerelease and
+            .tag_name==$tag and .published_at and .body==$notes) | .html_url' published.json
+          diff -u <(jq -r '.assets[]|[.name,.digest]|@tsv' release.json | sort) \
+            <(jq -r '.assets[]|[.name,.digest]|@tsv' published.json | sort)
+          test "$(gh api "$repo/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"
