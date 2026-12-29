@@ -24,7 +24,7 @@ if [[ -z "${VERIFY_SHA:-}" ]]; then
   gh release create "$tag" --draft --prerelease --target "$target" \
     --title "PolyDesk $version" --notes-file ../docs/beta.md "${expected[@]}" SHA256SUMS
 fi
-# Read by ID to avoid stale release-list metadata immediately after an upload.
+# Resolve a single draft by the build SHA. An edited draft can have an untagged-* placeholder.
 id=$(gh api --paginate "$repo/releases" | jq -r --arg sha "$target" --arg name "PolyDesk $version" --arg tag "$tag" \
   '.[] | select(.draft and .target_commitish==$sha and (.name==$name or .tag_name==$tag)) | .id')
 [[ "$id" =~ ^[0-9]+$ ]] || { echo 'Не найден единственный черновик нужной версии и коммита.' >&2; exit 1; }
@@ -37,9 +37,23 @@ diff -u <(sha256sum "${expected[@]}" SHA256SUMS | sort) \
   <(jq -r '.[] | (.digest | sub("^sha256:";"")) + "  " + .name' ../assets.json | sort)
 echo 'SHA-256 установщиков и SHA256SUMS совпадают с GitHub.'
 metadata() {
-  jq -e --rawfile notes ../docs/beta.md --arg tag "$tag" --arg sha "$target" \
+  jq -e --rawfile notes ../docs/beta.md --arg tag "$1" --arg sha "$target" \
     'def clean: gsub("\r";"") | sub("\n+$";"");
      select(.draft and .prerelease and .target_commitish==$sha and .tag_name==$tag and
        ((.body // "")|clean)==($notes|clean)) | .html_url' ../release.json
 }
-metadata || { echo "Не совпали описание или тег черновика." >&2; exit 1; }
+# Repair only the explicitly identified placeholder, after verifying the build,
+# every asset and the notes. Never replace a tag or edit a published release.
+placeholder=$(git log -1 --format='%(trailers:key=Restore-Draft-Tag,valueonly)')
+if [[ -n "${VERIFY_SHA:-}" && -n "$placeholder" && $(jq -r .tag_name ../release.json) != "$tag" ]]; then
+  [[ "$placeholder" =~ ^untagged-[a-f0-9]+$ ]]
+  metadata "$placeholder"
+  if git show-ref --verify --quiet "refs/tags/$tag"; then exit 1; fi
+  gh api -X PATCH "$endpoint" -F draft=true -F prerelease=true -f tag_name="$tag" \
+    -f target_commitish="$target" --silent
+  gh api "$endpoint" > ../release.json
+  diff -u <(jq -r '.[] | [.id,.name,.digest] | @tsv' ../assets.json | sort) \
+    <(jq -r '.assets[] | [.id,.name,.digest] | @tsv' ../release.json | sort)
+fi
+metadata "$tag" || { echo "Не совпали описание или тег черновика." >&2; exit 1; }
+jq '{tag_name,draft,prerelease,target_commitish}' ../release.json
