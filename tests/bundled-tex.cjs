@@ -22,6 +22,7 @@ async function test(){
       const pdf = await renderPdf({...problem,legend,book:{primary:'russian',packages}})
       assert.equal(pdf.subarray(0,5).toString(),'%PDF-')
     }
+    await fs.access(path.join(dir,'tex','pdflatex.fmt'))
     console.log('Встроенный pdfLaTeX, путь с пробелами и кириллицей, пакеты:',supportedPackages.length)
   } finally {await fs.rm(dir,{recursive:true,force:true})}
 }

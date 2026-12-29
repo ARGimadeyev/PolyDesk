@@ -70,7 +70,7 @@ jobs:
             arch: x64
           - os: macos-15-intel
             arch: x64
-          - os: macos-26
+          - os: macos-15
             arch: arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45

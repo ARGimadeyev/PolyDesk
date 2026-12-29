@@ -68,8 +68,24 @@ export function bundledEngine(resources:string) {
   return {file:join(dir,process.platform==='win32'?'pdftex.exe':'pdftex'),args:['-progname=pdflatex','-fmt=pdflatex'],env}
 }
 
-async function engine() {
-  if(process.resourcesPath&&!process.defaultApp) return bundledEngine(process.resourcesPath)
+async function engine(cwd:string) {
+  if(process.resourcesPath&&!process.defaultApp) {
+    // Kpathsea may decode absolute environment paths in the Windows ANSI code page.
+    // Keep its search paths relative to the private job, even with a Unicode profile.
+    if(process.platform==='win32'||/[^ -~]|[:$]/.test(process.resourcesPath)) {
+      const target=join(process.resourcesPath,'tex')
+      try {
+        await fs.access(join(target,'texmf.cnf'))
+        await fs.symlink(target,join(cwd,'tex'),'junction')
+      } catch(error) {
+        throw Error(reinstall,{cause:error})
+      }
+      const local=bundledEngine(cwd)
+      local.env.TEXMFCNF=local.env.POLYDESKTEX='./tex'
+      return local
+    }
+    return bundledEngine(process.resourcesPath)
+  }
   const env:NodeJS.ProcessEnv={openin_any:'p',openout_any:'p',shell_escape:'f',MKTEXPK:'0',MKTEXTFM:'0',MKTEXFMT:'0'}
   for(const key of ['PATH','SystemRoot','WINDIR','HOME','USERPROFILE','TMPDIR','TMP','TEMP','LANG'])
     if(process.env[key]) env[key]=process.env[key]
@@ -118,7 +134,7 @@ export async function renderPdf(p:Problem,root?:string) {
       await fs.writeFile(join(cwd,sample(i)),visibleExample(pair.input))
       await fs.writeFile(join(cwd,sample(i)+'.a'),visibleExample(pair.output))
     }
-    const {file,args,env}=await engine()
+    const {file,args,env}=await engine(cwd)
     const flags=['-no-shell-escape','-halt-on-error','-interaction=nonstopmode','-file-line-error','statement.tex']
     const prepared=new Set<string>()
     for(let i=0;i<2;i++) {
@@ -127,7 +143,7 @@ export async function renderPdf(p:Problem,root?:string) {
         const err=e as NodeJS.ErrnoException & {stdout?:string;killed?:boolean}
         if(err.killed) throw Error('Превышено время сборки PDF.')
         const bundled=!!env.POLYDESKTEX
-        if(bundled&&(!err.stdout||err.stdout.includes("can't find the format file"))) throw Error(reinstall)
+        if(bundled&&(!err.stdout||err.stdout.includes("can't find the format file"))) throw Error(reinstall,{cause:e})
         if(err.code==='ENOENT') throw Error(missingTex(process.platform))
         // TeX Live may lose generated Cyrillic metrics when its cache is cleared.
         // Generate only standard LH fonts, outside the document's working directory.
