@@ -25,9 +25,18 @@ if [[ -z "${VERIFY_SHA:-}" ]]; then
     --title "PolyDesk $version" --notes-file ../docs/beta.md "${expected[@]}" SHA256SUMS
 fi
 # Resolve a single draft by the build SHA. An edited draft can have an untagged-* placeholder.
-id=$(gh api --paginate "$repo/releases" | jq -r --arg sha "$target" --arg name "PolyDesk $version" --arg tag "$tag" \
-  '.[] | select(.draft and .target_commitish==$sha and (.name==$name or .tag_name==$tag)) | .id')
-[[ "$id" =~ ^[0-9]+$ ]] || { echo 'Не найден единственный черновик нужной версии и коммита.' >&2; exit 1; }
+record=$(gh api --paginate "$repo/releases" | jq -r --arg name "PolyDesk $version" --arg tag "$tag" \
+  '.[] | select(.draft and (.name==$name or .tag_name==$tag)) | [.id,.target_commitish] | @tsv')
+[[ "$record" != *$'\n'* ]]
+read -r id current <<<"$record"
+[[ "$id" =~ ^[0-9]+$ && "$current" =~ ^[a-f0-9]{40}$ ]] || { echo 'Не найден черновик нужной версии.' >&2; exit 1; }
+if [[ "$current" != "$target" ]]; then
+  test -n "${VERIFY_SHA:-}"
+  git merge-base --is-ancestor "$target" "$current"
+  git merge-base --is-ancestor "$current" HEAD
+  git diff --exit-code --stat "$target" "$current" -- . ':!docs/changes.md' ':!docs/release.md' ':!scripts/draft.sh' ':!.github/workflows/beta.yml'
+  target=$current
+fi
 endpoint="$repo/releases/$id"
 gh api "$endpoint" > ../release.json
 jq '{html_url,tag_name,draft,prerelease,target_commitish,assets:[.assets[].name]}' ../release.json
@@ -49,6 +58,9 @@ if [[ -n "${VERIFY_SHA:-}" && -n "$placeholder" && $(jq -r .tag_name ../release.
   [[ "$placeholder" =~ ^untagged-[a-f0-9]+$ ]]
   metadata "$placeholder"
   if git show-ref --verify --quiet "refs/tags/$tag"; then exit 1; fi
+  # The workflow has already checked that the application and packaging
+  # inputs at the branch tip are identical to the chosen build.
+  target=$GITHUB_SHA
   gh api -X PATCH "$endpoint" -F draft=true -F prerelease=true -f tag_name="$tag" \
     -f target_commitish="$target" --silent
   gh api "$endpoint" > ../release.json
