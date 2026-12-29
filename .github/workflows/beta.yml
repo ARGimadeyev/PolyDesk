@@ -7,6 +7,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    working-directory: app
+
 jobs:
   test:
     if: >-
@@ -52,13 +56,13 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: texlive
-          path: texlive.tar.gz
+          path: app/texlive.tar.gz
           retention-days: 1
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: portable
-          path: portable/
+          path: app/portable/
           retention-days: 1
           if-no-files-found: error
 
@@ -89,11 +93,11 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: portable
-          path: portable
+          path: app/portable
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: texlive
-          path: .work
+          path: app/.work
       - run: tar -C .work -xzf .work/texlive.tar.gz
       - run: npm ci
 
@@ -107,9 +111,9 @@ jobs:
           node scripts/check-package.cjs /opt/PolyDesk/resources/app.asar
           echo "POLYDESK_BINARY=/opt/PolyDesk/polydesk" >> "$GITHUB_ENV"
           cd "$RUNNER_TEMP"
-          "$GITHUB_WORKSPACE"/.work/release/*.AppImage --appimage-extract >/dev/null
+          "$GITHUB_WORKSPACE"/app/.work/release/*.AppImage --appimage-extract >/dev/null
           test "$(readlink squashfs-root/AppRun)" = polydesk
-          cd "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE/app"
           node scripts/check-package.cjs "$RUNNER_TEMP/squashfs-root/resources/app.asar"
       - name: Test AppImage without a persistent FUSE mount
         if: runner.os == 'Linux'
@@ -185,12 +189,15 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: installers-${{ matrix.os }}
-          path: installers/
+          path: app/installers/
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
 
   draft:
+    defaults:
+      run:
+        working-directory: .
     if: >-
       always() && !cancelled() && github.ref == 'refs/heads/beta-release' &&
       ((needs.test.result == 'success' && needs.build.result == 'success') ||
@@ -220,7 +227,7 @@ jobs:
             'select(.head_branch=="beta-release" and .path==".github/workflows/beta.yml" and .event=="push") | .head_sha')
           [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
           git merge-base --is-ancestor "$sha" HEAD
-          git diff --exit-code --stat "$sha" HEAD -- . ':!docs/changes.md' ':!docs/release.md' ':!scripts/draft.sh' ':!.github/workflows/beta.yml'
+          git diff --exit-code --stat "$sha" HEAD -- . ':!docs/changes.md' ':!docs/release.md' ':!app/scripts/draft.sh' ':!.github/workflows/beta.yml'
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -234,4 +241,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERIFY_SHA: ${{ steps.previous.outputs.sha }}
-        run: bash scripts/draft.sh
+        run: bash app/scripts/draft.sh

@@ -304,7 +304,7 @@ async function test(){
     assert.match(await at('testPage').innerText(),/Нет входов из judging.xml: 1, 2/)
     assert.equal(await page.locator('.testText').count(),0)
     await click('statement')
-    await fs.copyFile('docs/examples/judging.xml',xmlFile)
+    await fs.copyFile('../docs/examples/judging.xml',xmlFile)
     await fs.writeFile(path.join(folder,'01'),'1 2\n')
     await fs.writeFile(path.join(folder,'02'),'7 8\n')
     await fs.writeFile(path.join(folder,'02.a'),'ANSWER')

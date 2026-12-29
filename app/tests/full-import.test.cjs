@@ -262,7 +262,7 @@ test('откат дозагрузки не удаляет появившиеся
 
 test('сверка набора после перезапуска отличает правки IDE от обновления базы условия',async t=>{
   const {workspace,download,root,file}=await setup(t)
-  const xml=await fs.readFile('docs/examples/judging.xml','utf8')
+  const xml=await fs.readFile('../docs/examples/judging.xml','utf8')
   await makeArchive(file,'<problem revision="7">'+xml+'</problem>',{
     'tests/01.a':'НЕ ВЫВОД ДЛЯ УСЛОВИЯ','tests/02':'secret','tests/02.a':'ok'
   })
@@ -302,7 +302,7 @@ test('проверка без привязки различает пустые �
   workspace.project=await createProject(root,remote.data)
   const dir=join(root,'tests')
   await fs.mkdir(dir)
-  await fs.copyFile('docs/examples/judging.xml',join(dir,'judging.xml'))
+  await fs.copyFile('../docs/examples/judging.xml',join(dir,'judging.xml'))
   await fs.writeFile(join(dir,'01'),'1 2\r\n')
   await fs.writeFile(join(dir,'01.a'),'')
   await fs.writeFile(join(dir,'02'),'')
@@ -729,7 +729,7 @@ async function syncedTests(t,duplicate=false,closed=false){
   const f=await setup(t)
   const {workspace,api,remote,download,root,file}=f
   const identical=duplicate==='identical'
-  const xml=(await fs.readFile('docs/examples/judging.xml','utf8')).replace(' sample="true"',closed?'':' sample="true"')
+  const xml=(await fs.readFile('../docs/examples/judging.xml','utf8')).replace(' sample="true"',closed?'':' sample="true"')
     .replace('method="manual" group="B"',
     identical?'method="manual" group="A" sample="true" extra="keep"':'method="manual" group="B" extra="keep"')
   const answers=['3\n',identical?'3\n':'5\n']
@@ -2152,7 +2152,7 @@ test('PD-11 · неверная разметка блокирует весь в�
 
 test('PD-11 · при импорте с сайта исходная разметка совпадает с XML, журнал обновляется в обеих копиях',async t=>{
   const {workspace,api,remote,download,root,file}=await setup(t)
-  const xml=(await fs.readFile('docs/examples/judging.xml','utf8'))
+  const xml=(await fs.readFile('../docs/examples/judging.xml','utf8'))
   await makeArchive(file,'<problem revision="7">'+xml+'</problem>',{'tests/01.a':'3\n','tests/02':'2 3\n','tests/02.a':'5\n'})
   Object.assign(remote,{owner:'me',access:'OWNER',name:'sum'})
   api.call=async method=>{

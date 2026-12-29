@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="src/polydesk.png" width="88" alt="">
+  <img src="app/src/polydesk.png" width="88" alt="">
 </p>
 
 <h1 align="center">PolyDesk</h1>
 
 <p align="center">
   Редактор олимпиадных задач для Linux, Windows и macOS<br>
-  <a href="https://github.com/ARGimadeyev/PolyDesk/releases/tag/v0.3.0-beta.1"><strong>Скачать Beta</strong></a> · <a href="docs/README.md">Документация</a> · <a href="examples/sum/">Пример задачи</a>
+  <a href="https://github.com/ARGimadeyev/PolyDesk/releases/tag/v0.3.0-beta.1"><strong>Скачать Beta</strong></a> · <a href="docs/README.md">Документация</a> · <a href="app/examples/sum/">Пример задачи</a>
 </p>
 
 Пишите условия, готовьте тесты и собирайте PDF без интернета. Задача хранится в обычной папке, которую можно открыть в IDE, добавить в Git или перенести на другой компьютер.

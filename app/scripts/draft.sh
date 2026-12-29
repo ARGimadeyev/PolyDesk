@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-version=$(jq -er '.version | select(test("^[0-9]+[.][0-9]+[.][0-9]+-beta[.][0-9]+$"))' package.json)
+cd "$(dirname "$0")/../.."
+version=$(jq -er '.version | select(test("^[0-9]+[.][0-9]+[.][0-9]+-beta[.][0-9]+$"))' app/package.json)
 tag="v$version"
 cd installers
 expected=("PolyDesk-$version-"{linux-amd64.deb,linux-x64.AppImage,win-x64.exe,mac-x64.dmg,mac-arm64.dmg})
@@ -34,7 +35,7 @@ if [[ "$current" != "$target" ]]; then
   test -n "${VERIFY_SHA:-}"
   git merge-base --is-ancestor "$target" "$current"
   git merge-base --is-ancestor "$current" HEAD
-  git diff --exit-code --stat "$target" "$current" -- . ':!docs/changes.md' ':!docs/release.md' ':!scripts/draft.sh' ':!.github/workflows/beta.yml'
+  git -C .. diff --exit-code --stat "$target" "$current" -- . ':!docs/changes.md' ':!docs/release.md' ':!app/scripts/draft.sh' ':!.github/workflows/beta.yml'
   target=$current
 fi
 endpoint="$repo/releases/$id"

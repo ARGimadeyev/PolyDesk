@@ -11,7 +11,7 @@ async function fixture(t){
   const folder=path.join(root,'tests')
   await fs.mkdir(folder)
   const write=(file,value)=>fs.writeFile(path.join(folder,file),value)
-  const xml=await fs.readFile('docs/examples/judging.xml','utf8')
+  const xml=await fs.readFile('../docs/examples/judging.xml','utf8')
   await write('judging.xml',xml)
   await write('01','old')
   await write('02','7 8\r\n')
