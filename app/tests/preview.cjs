@@ -8,6 +8,7 @@ async function test() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'PolyDesk PDF '))
   const target = path.join(root, 'Задача.pdf')
   const {app,page,errors,close} = await launch()
+  let failure
   try {
     if(process.env.POLYDESK_BINARY) await app.evaluate(({app})=>{
       if(!app.isPackaged) throw Error('Ожидался установленный PolyDesk')
@@ -86,6 +87,15 @@ async function test() {
     assert.deepEqual(requests,[])
     assert.deepEqual(errors,[])
     console.log('OK: offline preview, unsaved edits, math, literal samples, safe text, PDF export and cancel')
-  } finally { await close(); await fs.rm(root,{recursive:true,force:true}) }
+  } catch(error) {
+    failure=error
+    throw error
+  } finally {
+    try { await close() }
+    catch(error) {
+      if(failure) throw new AggregateError([failure,error],'Ошибка проверки PDF и закрытия Electron')
+      throw error
+    } finally { await fs.rm(root,{recursive:true,force:true}) }
+  }
 }
 test().catch(error=>{console.error(error);process.exitCode=1})

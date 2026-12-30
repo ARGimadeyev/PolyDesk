@@ -142,7 +142,7 @@ Workspace передаёт системный путь Documents в [Library.ens
 
 - `npm run test:only -- test-editor.test test-files.test full-import.test insert` — пример выборки по индексу. Можно передать одно имя. `languages` и `languages.test` различаются.
 - `npm test` — Node и диалог сохранения в VM. [full-import.test.cjs](../app/tests/full-import.test.cjs) подменяет Electron и API при проверке Workspace, требует установленного модуля Electron. Для ядра оставлять независимые тесты.
-- `npm run test:ui` — десять сценариев Electron в графической сессии, [изолированные профили](../app/tests/launch.cjs), подмена Polygon. [archive.cjs](../app/tests/archive.cjs) готовит тестовые ZIP.
+- `npm run test:ui` — одиннадцать сценариев Electron в графической сессии, [изолированные профили](../app/tests/launch.cjs), подмена Polygon. [close-busy.cjs](../app/tests/close-busy.cjs) задерживает чтение каталога и проверяет завершение тестового процесса при отказе окна закрыться. [archive.cjs](../app/tests/archive.cjs) готовит тестовые ZIP.
 - `npm run test:all` — оба набора выше на одной сборке. Нужен локальный TeX. Решения из задач не запускаются. Реальный Polygon проверяют отдельно по [правилам обмена](sync.md#когда-разрешён-push).
 - Для [сверки PDF](pdf.md#сверка) задайте `POLYDESK_ZIP` с путём к разрешённому локальному пакету и `POLYDESK_COMPARE=1`. Для замеров запуска — `npm run bench`.
 

@@ -1,5 +1,6 @@
 const { _electron } = require('playwright-core')
 const fs = require('node:fs/promises')
+const {once} = require('node:events')
 const os = require('node:os')
 const path = require('node:path')
 
@@ -18,9 +19,19 @@ exports.launch = async function launch(sharedProfile) {
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
   return { app, page, errors, start, tasks:path.join(profile,'PolyDesk','Задачи'), async close() {
-    await app.evaluate(({dialog}) => { dialog.showMessageBoxSync = () => 1 }).catch(() => {})
+    const child=app.process()
+    const exited=child.exitCode===null && !child.signalCode ? once(child,'exit') : [child.exitCode,child.signalCode]
+    // Playwright disconnects its main-process debugger after quit(), even if
+    // an active project command vetoes closing. Arm the guard before that.
+    await app.evaluate(({dialog,app})=>{
+      dialog.showMessageBoxSync=()=>1
+      setTimeout(()=>app.exit(73),5000).unref()
+    })
     await app.close()
+    const [code,signal]=await exited
     if(!sharedProfile) await fs.rm(profile, {recursive:true, force:true, maxRetries:3})
+    if(code===73) throw Error('Electron не закрылся за 5 с, тестовый процесс остановлен')
+    if(code!==0) throw Error('Electron завершился с ошибкой: '+(signal||code))
   }}
 }
 
