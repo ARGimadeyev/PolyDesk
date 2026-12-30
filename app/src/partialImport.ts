@@ -3,7 +3,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {isDeepStrictEqual as equal} from 'node:util'
 import {allImages,fetchImages} from './imageSync'
-import {sameRemote,type Polygon,type Remote} from './polygon'
+import {verifyImport,type Polygon,type Remote} from './polygon'
 import {openProject,saveProject,type Project} from './project'
 import {sameDisk} from './projectStatus'
 import {saveResources,type Resources} from './resources'
@@ -47,7 +47,7 @@ export async function partialImport(api:Polygon,store:Storage,identity:string,ad
     if(!base) throw Error(binding?.reason||'Проверьте привязку к Polygon.')
     await checkLocal(p,add)
   }
-  const read=()=>add.statement?api.read(true):api.metadata()
+  const read=()=>add.statement?api.read(true,true):api.metadata()
   api.progress?.step('Проверка задачи и лимитов')
   const remote=await read()
   if(remote.access!=='OWNER'||!remote.owner||remote.working!==remote.revision||!Number.isSafeInteger(remote.revision)||remote.revision<0)
@@ -62,8 +62,8 @@ export async function partialImport(api:Polygon,store:Storage,identity:string,ad
     const resources=add.statement?await statementFiles(api,remote):new Map()
     const working=add.tests?await importWorkingSet(api,remote,temp):undefined
     api.progress?.step('Повторная сверка')
-    await working?.recheck()
-    if(!sameRemote(remote,await read())) throw Error('Во время загрузки задача изменилась. Повторите импорт.')
+    await working?.recheck?.()
+    await verifyImport(api,remote,read,working?.cache)
     const parts={statement:add.statement||!!prior?.statement,tests:add.tests||!!prior?.tests}
     const snapshot=working&&packageSnapshot(working.tests,remote.revision)
     const data={...remote.data,book:remote.book,printSections:remote.printSections,examples:working?.examples??[]}

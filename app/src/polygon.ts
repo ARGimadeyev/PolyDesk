@@ -1,4 +1,5 @@
 import {setTimeout as delayMs} from 'node:timers/promises'
+import {PolygonCache} from './polygonCache'
 import type {ImportProgress} from './importProgress'
 import {createHash,randomBytes} from 'node:crypto'
 import {checkFields,fields,keys,type Fields} from './model'
@@ -15,10 +16,22 @@ class RateLimitError extends Error {
   constructor(){super('Polygon · HTTP 429. Слишком много запросов. Подождите и сравните задачу заново.')}
 }
 const retryReads=new Set(['problems.list','problem.info','problem.statements','problem.tests',
-  'problem.viewTestGroup','problem.testInput','problem.testAnswer','problem.packages','problem.solutions'])
-// Workspace creates a new client for each action. Reserve list requests across
-// clients so switching from comparison to Pull cannot burst ownership checks.
-let nextList=0
+  'problem.viewTestGroup','problem.testInput','problem.testAnswer','problem.packages','problem.solutions',
+  'problem.package','problem.files','problem.viewFile','problem.statementResources','problem.viewStatementResource','problem.script'])
+// Serialize admission through response headers. Sign only after the wait.
+// A limit applies to the whole process, including clients created for a new action.
+let queue=Promise.resolve()
+let nextRequest=0,cooldown=0
+const nextMethod=new Map<string,number>()
+const frequent=new Set(['problems.list','problem.testInput','problem.testAnswer'])
+function retryDelay(header:string|null,attempt:number){
+  const seconds=header?.trim()
+  if(seconds&&/^\d+$/.test(seconds)) return Math.max(2000,Number(seconds)*1000)
+  if(seconds?.endsWith(' GMT')&&Number.isFinite(Date.parse(seconds)))
+    return Math.max(2000,Date.parse(seconds)-Date.now())
+  return 4000*2**attempt
+}
+
 export type Credentials={id:string; key:string; secret:string; pin?:string}
 export type Remote={
   id:number; name:string; owner:string; revision:number; working:number|null; modified:boolean
@@ -71,20 +84,41 @@ function transportError(error:unknown,method:string,response?:Response){
 
 export class Polygon {
   progress?:ImportProgress
-  private last=-400
-  constructor(private auth:Credentials) {
+  constructor(private auth:Credentials,private cacheDir?:string) {
     if(!/^[1-9]\d{0,14}$/.test(auth.id) || !auth.key || !auth.secret)
       throw Error('Введите ID задачи, ключ и секрет API Polygon.')
   }
-  private async request(method:string,values:Params,file?:Buffer,retry=true):Promise<Response> {
+  private async request(method:string,values:Params,file?:Buffer):Promise<Response> {
+    const failures:Error[]=[]
+    for(let attempt=0;;attempt++){
+      const task=queue.then(()=>this.send(method,values,attempt,file))
+      queue=task.then(()=>undefined,()=>undefined)
+      try {
+        const response=await task
+        if(failures.length) diagnostics.set(response,failures.flatMap(polygonFailures))
+        return response
+      } catch(error){
+        this.progress?.check()
+        if(!(error instanceof Error)) throw error
+        if(!(error instanceof RateLimitError)||attempt>=2||file||!retryReads.has(method)||cooldown-performance.now()>120000)
+          throw withFailures(error,...failures,error)
+        failures.push(error)
+      }
+    }
+  }
+  private async send(method:string,values:Params,attempt:number,file?:Buffer){
     const {key,secret,pin}=this.auth
     const params=pin && method!=='problems.list' ? {...values,pin} : values
     const now=performance.now()
-    const start=Math.max(now,this.last+400,method==='problems.list'?nextList:0)
-    if(method==='problems.list') nextList=start+1100
-    await delayMs(start-now,undefined,{signal:this.progress?.signal})
+    const wait=Math.max(nextRequest,nextMethod.get(method)??0,cooldown)-now
+    if(wait>120000) throw new RateLimitError()
+    const restore=cooldown>now?this.progress?.waiting(wait):undefined
+    if(wait>0) await delayMs(Math.ceil(wait),undefined,{signal:this.progress?.signal})
+    restore?.()
     this.progress?.request()
-    this.last=performance.now()
+    const start=performance.now()
+    nextRequest=start+400
+    if(frequent.has(method)) nextMethod.set(method,start+1100)
     const signedParams=signed(method,params,key,secret,undefined,undefined,file)
     let body:URLSearchParams|FormData=signedParams
     if(file){
@@ -103,19 +137,9 @@ export class Polygon {
       })
     } catch(error){throw transportError(error,method)}
     if(response.status===429){
-      await response.body?.cancel().catch(()=>{})
-      const delay=Number(response.headers.get('retry-after')??(method==='problems.list'?8:2))
-      const limit=transportError(new RateLimitError(),method,response)
-      if(!retry||file||!retryReads.has(method)||!Number.isFinite(delay)||delay>10) throw limit
-      await delayMs(Math.max(2,delay)*1000,undefined,{signal:this.progress?.signal})
-      try {
-        const next=await this.request(method,values,undefined,false)
-        diagnostics.set(next,polygonFailures(limit))
-        return next
-      } catch(error){
-        if(error instanceof Error) withFailures(error,limit,error)
-        throw error
-      }
+      cooldown=performance.now()+retryDelay(response.headers.get('retry-after'),attempt)
+      await response.body?.cancel().catch(()=>undefined)
+      throw transportError(new RateLimitError(),method,response)
     }
     return response
   }
@@ -180,6 +204,9 @@ export class Polygon {
         if(size>512*1024**2) throw Error('Файл теста превышает 512 МиБ.')
         await file.writeFile(value)
       }
+      const length=response.headers.get('content-length')
+      if(length!==null&&!response.headers.has('content-encoding')&&size!==Number(length))
+        throw Error('Файл теста получен не полностью.')
     } finally {await reader.cancel().catch(()=>{});await file.close()}
   }
   async generationScript(){
@@ -219,16 +246,21 @@ export class Polygon {
     if(!item) throw Error('Задача не найдена или нет доступа.')
     return item
   }
-  async packageInfo() {
+  async cache(remote:Remote){
+    if(this.cacheDir&&String(remote.id)===this.auth.id)
+      return PolygonCache.open(this.cacheDir,this.auth.key,remote,this.progress?.signal)
+  }
+  async packageInfo(remote?:Remote) {
     const {readyPackage}=await import('./packages.js')
-    const summary=await this.summary()
+    const summary=remote?{...remote,workingCopyRevision:remote.working??undefined,accessType:remote.access}:await this.summary()
     const packages=await this.call('problem.packages',{problemId:this.auth.id})
     return readyPackage(packages as Parameters<typeof readyPackage>[0],summary)
   }
   async downloadPackage(plan:{id:number;revision:number;type:string},destination:string) {
     const {savePackage}=await import('./packages.js')
     const response=await this.request('problem.package',{problemId:this.auth.id,packageId:String(plan.id),type:plan.type})
-    return savePackage(response,destination,plan.revision)
+    try {return await savePackage(response,destination,plan.revision)}
+    catch(error){throw transportError(error,'problem.package',response)}
   }
   async metadata():Promise<Remote> {
     const item=await this.summary()
@@ -240,7 +272,7 @@ export class Polygon {
     return {id:item.id,name:item.name,owner:item.owner,revision:item.revision,modified:item.modified,
       working:item.workingCopyRevision??null,access:item.accessType,data}
   }
-  async read(ownerOnly=false):Promise<Remote> {
+  async read(ownerOnly=false,importing=false):Promise<Remote> {
     const before=await this.summary()
     if(ownerOnly&&(before.accessType!=='OWNER'||!before.owner)) throw Error('Для выборочного импорта нужен владелец задачи.')
     const params={problemId:this.auth.id}
@@ -252,7 +284,8 @@ export class Polygon {
       timeLimitMs:info.timeLimit,memoryLimitMb:info.memoryLimit}
     checkFields(data)
     for(const k of ['legend','input','output','notes'] as const) data[k]=data[k].replace(/\r\n/g,'\n')
-    const after=await this.summary()
+    // Import checks the clean revision again after all resources and tests.
+    const after=importing&&before.modified===false&&before.workingCopyRevision===before.revision?before:await this.summary()
     if(before.revision!==after.revision || before.modified!==after.modified ||
       (before.workingCopyRevision!==undefined&&before.workingCopyRevision!==after.workingCopyRevision))
       throw Error('Рабочая копия изменилась во время чтения. Сравните повторно.')
@@ -260,6 +293,16 @@ export class Polygon {
       revision:after.revision,working:after.workingCopyRevision??null,modified:after.modified,data:fields(data),book:remoteBook(languages),
       printSections:{inputFile:info.inputFile||'stdin',outputFile:info.outputFile||'stdout',scoring:ru.scoring??'',interaction:ru.interaction??''}}
   }
+}
+
+export async function verifyImport(api:Polygon,remote:Remote,read:()=>Promise<Remote>,cache?:PolygonCache){
+  if(remote.modified===false&&remote.access==='OWNER'){
+    const item=await api.summary()
+    if(item.id===remote.id&&item.name===remote.name&&item.owner===remote.owner&&item.accessType===remote.access&&
+      item.revision===remote.revision&&item.workingCopyRevision===remote.working&&item.modified===false) return
+  } else if(sameRemote(remote,await read())) return
+  await cache?.discardAttempt()
+  throw Error('Во время загрузки задача изменилась. Повторите импорт.')
 }
 
 export function pushBlock(remote:Remote,target?:Fields) {

@@ -173,7 +173,8 @@ function importOptions(){
   field('download').disabled=pending||complete&&!statement.checked&&!tests.checked
   byId('importDescription').textContent=complete?'Уже загруженные части останутся без изменений.':
     'ID, название и лимиты загружаются всегда. '+(statement.checked&&tests.checked?
-      'При наличии актуального ZIP загрузятся и материалы пакета.':'Без скачивания ZIP.')
+      'При наличии актуального ZIP загрузятся и материалы пакета.':tests.checked?
+      'Из актуального ZIP сохранятся только тесты и примеры.':'Без скачивания ZIP.')
 }
 field('importStatement').onchange=field('importTests').onchange=importOptions
 byId('cancelImport').onclick=()=>{
@@ -345,7 +346,7 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     if(action==='tests'&&version==='refresh') args.currentTest=testData?.id
     if(unnamedDraft) args.draft.title='Новая задача'
     if(action==='mapTests'||action==='compareTests'||action==='pullTests'||action==='updateTests'||action==='reviewTest'||action==='pushTest'||action==='transfer'||action==='polygon'||action==='download'||action==='push'||action==='pushCommit'||action==='commit'||action==='package') notice('Связь с Polygon…')
-    if(action==='download'){
+    if(['download','compareTests','mapTests'].includes(action)){
       byId('compareImport').hidden=true
       byId('importActivity').hidden=false
       byId('importProgress').textContent='Подключение…'
@@ -479,7 +480,7 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
       notice(reason)
     }
   } finally {
-    if(action==='download') byId('importActivity').hidden=true
+    if(['download','compareTests','mapTests'].includes(action)) byId('importActivity').hidden=true
     pending=false
     controls.forEach(el=>el.removeAttribute('disabled'))
     if(!byId('reviewUpdates').hidden) updateSelectionCount()
@@ -489,6 +490,8 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
       input.focus()
       if(from!=null&&to!=null) input.setSelectionRange(from,to)
     }
+    if(['download','compareTests','mapTests'].includes(action)&&panel.open&&previous instanceof HTMLButtonElement&&previous.isConnected)
+      previous.focus()
     if(action==='files') byId('filePage').removeAttribute('aria-busy')
     if(action==='files'&&previous===byId('programList')) field('programList').focus()
     if(action==='addProgram'||action==='planProgram'||action==='applyProgram') focusProgram(action)

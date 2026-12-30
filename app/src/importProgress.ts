@@ -12,9 +12,14 @@ export class ImportProgress {
   private cancelable=true
   constructor(private send:(value:Progress)=>void){}
   cancel(){
-    if(this.cancelable) this.controller.abort(Error('Импорт отменён.'))
+    if(this.cancelable) this.controller.abort(Error('Загрузка отменена.'))
   }
   check(){this.signal.throwIfAborted()}
+  waiting(ms:number){
+    const stage=this.stage
+    this.step('Лимит Polygon (429) · ожидание '+Math.ceil(ms/1000)+' с')
+    return ()=>this.step(stage)
+  }
   request(){this.check();this.requests++;this.publish()}
   step(stage:string,count=this.count,total=this.total){
     this.check()

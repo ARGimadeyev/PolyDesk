@@ -10,9 +10,11 @@ import {GroupsDisabledError,polygonFailures,withFailures,type Polygon,type Remot
 import type {Project} from './project'
 import {checkOwner} from './testPush'
 import {inputDiff,updates,prepareUpdate,selectedUpdates,validateBatch,type Update} from './testUpdate'
+import {currentPackage,packagePairs} from './packages'
+import type {PolygonCache} from './polygonCache'
 import {parseJudging} from './testFiles'
 import {parseTestSet} from './testGroups'
-import {readTestState,sheetXml,type TestSheet} from './testEditor'
+import {readTestState,sheetXml,testMetadata,type TestSheet} from './testEditor'
 import {testDisk,TestHistory} from './testHistory'
 import type {TestSnapshot} from './testAudit'
 import {hash,type Choices} from './versions'
@@ -20,7 +22,7 @@ import {hash,type Choices} from './versions'
 type Row=TestSheet['rows'][number]
 type Group=TestSheet['groups'][number]
 type Pair=Omit<Row,'id'> & {input:string;answer?:string}
-type Api=Pick<Polygon,'progress'|'summary'|'call'|'saveTestData'|'generationScript'>
+type Api=Pick<Polygon,'progress'|'summary'|'call'|'saveTestData'|'generationScript'|'packageInfo'|'downloadPackage'|'cache'>
 type ApiTest=ApiDisplay & {index:number;manual:boolean;useInStatements:boolean;input?:string;inputBase64?:string;scriptLine?:string;
   points?:number;description?:string;group?:string}
 type ApiGroup={name:string;pointsPolicy:string;feedbackPolicy:string;dependencies:string[]}
@@ -35,16 +37,20 @@ async function matchPackageText(path:string,temp:string,known:Set<string>){
   const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true})
   const digest=createHash('sha256')
   const out=await fs.open(temp,'wx',0o600)
-  let carry=''
+  let carry='',crlf:boolean|undefined
   try {
     for await(const bytes of createReadStream(path)){
       const text=carry+decoder.decode(bytes,{stream:true})
       carry=text.endsWith('\r')?'\r':''
       const part=text.slice(0,text.length-carry.length)
-      if(/\0|\r(?!\n)|(?<!\r)\n/.test(part)) return
-      const lf=part.replace(/\r\n/g,'\n')
-      digest.update(lf)
-      await out.writeFile(lf)
+      if(/\0|\r(?!\n)/.test(part)) return
+      if(part.includes('\n')){
+        crlf??=part.includes('\r\n')
+        if(crlf?/(?<!\r)\n/.test(part):part.includes('\r')) return
+      }
+      const variant=crlf?part.replace(/\r\n/g,'\n'):part.replace(/\n/g,'\r\n')
+      digest.update(variant)
+      await out.writeFile(variant)
     }
     if(carry||decoder.decode()) return
   } catch(e){
@@ -70,13 +76,24 @@ function identities(base:TestSnapshot,ids:string[],size:number,offset:number){
   })
 }
 
-async function downloadSet(api:Api,remote:Remote,root:string,width:number,base?:TestSnapshot,afterWrite=false){
+async function downloadSet(api:Api,remote:Remote,root:string,width:number,base?:TestSnapshot,afterWrite=false,fallback?:{cache?:PolygonCache}){
   // Restoring the last changed field makes a Polygon working copy clean again.
-  const modified=await checkOwner(api,remote,afterWrite?null:remote.modified)
+  const modified=base?await checkOwner(api,remote,afterWrite?null:remote.modified):remote.modified
+  const clean=!afterWrite&&modified===false
+  const cache=clean?(fallback?fallback.cache:await api.cache?.(remote)):undefined
+  let archive=clean&&!fallback?await currentPackage(api,remote,root,cache):undefined
+  api.progress?.step('Список тестов и группы')
   // Never treat a missing answer as normal when the baseline already contains answers.
   const checkSolutions=!base||!base.files.some(([name])=>name.endsWith('.a'))
   async function metadata(){
-    const tests=await api.call('problem.tests',{...params(remote),noInputs:'false'}) as ApiTest[]
+    const list=()=>api.call('problem.tests',{...params(remote),noInputs:archive?'true':'false'}) as Promise<ApiTest[]>
+    let tests=await list()
+    // Polygon can retain non-contiguous indices after deletion. ZIP positions
+    // are not evidence of which server indices they correspond to.
+    if(archive&&Array.isArray(tests)&&tests.some((t,i)=>t.index!==i+1)){
+      archive=undefined
+      tests=await list()
+    }
     if(!Array.isArray(tests)||tests.length>100000) throw invalid()
     if(!base) api.progress?.check()
     // A draft without a main solution has inputs but no generated answers.
@@ -100,6 +117,26 @@ async function downloadSet(api:Api,remote:Remote,root:string,width:number,base?:
   const hasAnswers=first.solutions===undefined||first.solutions.some(s=>s.tag==='MA')
   const rows:Row[]=[],dir=join(root,'tests')
   await fs.mkdir(dir)
+  let xml:string|undefined
+  if(archive){
+    try {xml=await packagePairs(archive.file,remote.revision,dir,width,first.tests,hasAnswers,api.progress)}
+    catch(error){
+      api.progress?.check()
+      await archive.invalidate()
+      throw error
+    }
+  }
+  const version=cache&&!archive?hash(JSON.stringify([first.tests,first.groups,first.script,hasAnswers])):''
+  let reused=0
+  async function obtain(index:number,answer:boolean,path:string){
+    const key=version+'/'+index+(answer?'.a':'')
+    if(await cache?.restore(key,path)){
+      if(!reused++) api.progress?.step('Продолжение из кеша')
+      return
+    }
+    await api.saveTestData(index,answer,path)
+    await cache?.save(key,path)
+  }
   let total=0
   for(const [i,t] of first.tests.entries()){
     api.progress?.check()
@@ -107,21 +144,26 @@ async function downloadSet(api:Api,remote:Remote,root:string,width:number,base?:
       (!t.manual&&!t.scriptLine)||typeof (t.group??'')!=='string'||typeof (t.description??'')!=='string') throw invalid()
     const id=String(i+1).padStart(width,'0')
     const input=join(dir,id)
-    if(t.manual&&t.inputBase64!==undefined){
+    if(!archive&&t.manual&&t.inputBase64!==undefined){
       if(typeof t.inputBase64!=='string') throw invalid()
       const bytes=Buffer.from(t.inputBase64,'base64')
       if(bytes.toString('base64')!==t.inputBase64) throw invalid()
       await fs.writeFile(input,bytes,{flag:'wx',mode:0o600})
-    } else await api.saveTestData(t.index,false,input)
-    if(hasAnswers) await api.saveTestData(t.index,true,input+'.a')
+    } else if(!archive) await obtain(t.index,false,input)
+    if(!archive&&hasAnswers) await obtain(t.index,true,input+'.a')
     total+=(await fs.stat(input)).size+(hasAnswers?(await fs.stat(input+'.a')).size:0)
     if(total>4*1024**3) throw Error('Размер набора Polygon превышает 4 ГиБ.')
-    if(i===first.tests.length-1||i%Math.max(1,Math.floor(first.tests.length/500))===0)
-      api.progress?.step('Загрузка тестов',i+1,first.tests.length)
+    if(!archive&&(i===first.tests.length-1||i%Math.max(1,Math.floor(first.tests.length/500))===0))
+      api.progress?.step(reused?'Тесты · из кеша файлов: '+reused:'Загрузка тестов',i+1,first.tests.length)
     rows.push({...apiDisplay(t),id,group:t.group??'',points:String(t.points??''),sample:t.useInStatements,
       description:t.description??'',method:t.manual?'manual':'generated',cmd:t.manual?'':t.scriptLine!})
   }
   const points=new Map(base?.groups.map(g=>[g.name,g.points]))
+  if(xml){
+    const ids=rows.map(r=>r.id)
+    const metadata=testMetadata(ids,parseTestSet(parseJudging(xml),ids))
+    for(const g of metadata.groups) points.set(g.name,g.points)
+  }
   const groups=first.groups.map(g=>{
     if(!g.name||!Array.isArray(g.dependencies)||g.dependencies.some(x=>typeof x!=='string')) throw invalid()
     // viewTestGroup does not expose a numeric group score. Do not clear the local value.
@@ -129,18 +171,22 @@ async function downloadSet(api:Api,remote:Remote,root:string,width:number,base?:
       feedbackPolicy:g.feedbackPolicy.toLowerCase(),pointsPolicy:g.pointsPolicy.toLowerCase().replace('_','-')}
   })
   const recheck=async()=>{if(!equal(first,await metadata())) throw stale()}
-  // First import checks the complete set once the statement resources have arrived.
+  // A clean revision is immutable. Re-read mutable metadata and always recheck before writes.
   if(base){
-    await recheck()
-    await checkOwner(api,remote,modified)
+    if(!clean) await recheck()
+    try {await checkOwner(api,remote,modified)}
+    catch(error){
+      if(!polygonFailures(error).length) await cache?.discardAttempt()
+      throw error
+    }
   }
   const files=(await testDisk(root)).files
   if(files.size!==rows.length*(hasAnswers?2:1)) throw stale()
-  return {first,modified,rows,groups,files,dir,hasAnswers,recheck}
+  return {first,modified,rows,groups,files,dir,hasAnswers,recheck,clean,cache}
 }
 
-export async function importWorkingSet(api:Api,remote:Remote,root:string){
-  const {first,rows,groups,files,dir,hasAnswers,recheck}=await downloadSet(api,remote,root,2)
+export async function importWorkingSet(api:Api,remote:Remote,root:string,fallback?:{cache?:PolygonCache}){
+  const {first,rows,groups,files,dir,hasAnswers,recheck,clean,cache}=await downloadSet(api,remote,root,2,undefined,false,fallback)
   const {timeLimitMs,memoryLimitMb}=remote.data
   const node=parseJudging('<judging><testset name="tests"><time-limit>'+timeLimitMs+'</time-limit>'+
     '<memory-limit>'+memoryLimitMb*1048576+'</memory-limit><input-path-pattern>tests/%02d</input-path-pattern>'+
@@ -149,7 +195,7 @@ export async function importWorkingSet(api:Api,remote:Remote,root:string){
     rows:rows.map(r=>({...r,id:''})),groups:groups.map(g=>({...g,id:''}))})
   if(Buffer.byteLength(judging)>16*1024**2) throw Error('Размер judging.xml превышает 16 МиБ.')
   const examples=await initialExamples(rows,dir,hasAnswers)
-  return {tests:{staged:true as const,path:dir,files,judging,script:first.script},examples,count:rows.length,hasAnswers,recheck}
+  return {tests:{staged:true as const,path:dir,files,judging,script:first.script},examples,count:rows.length,hasAnswers,cache,recheck:clean?undefined:recheck}
 }
 
 async function fetchSet(api:Api,remote:Remote,root:string,width:number,base:TestSnapshot,mapping?:RowMapping|'preview',afterWrite=false){

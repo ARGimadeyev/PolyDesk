@@ -15,7 +15,7 @@ import {supportedPackages} from './texPackages'
 import {allImages,fetchImages,pushImages,references,repairImages} from './imageSync'
 import {imageName,readImage,readResources,saveResources,type Resources} from './resources'
 import {problemTex,previewKey,renderPdf} from './pdf'
-import {entries,installTests,inspectTests,testView,type TestPlan} from './testFiles'
+import {entries,fillTests,inspectTests,testView,type TestPlan} from './testFiles'
 import {readTestSheet,saveTestSheet,type TestSheet} from './testEditor'
 import {auditTests,importSamples,packageSnapshot} from './testAudit'
 import {reviewTest,pushTest} from './testPush'
@@ -25,7 +25,7 @@ import {app,safeStorage,dialog,shell,type BrowserWindow} from 'electron'
 import {type LocalExamples, checkFields, fields, keys, type Key, type Fields} from './model'
 import {snapshotExamples,examplesChanged,createProject,openProject,saveProject,type Project} from './project'
 import {changes,origins,effects,hash,mergeFields,resolveFields,Storage,type Choices,type Merge} from './versions'
-import {Polygon,syncStatus,syncActions,pushBlock,pushChanges,commitWorkingCopy,sameRemote,type Remote,type Credentials} from './polygon'
+import {Polygon,polygonFailures,verifyImport,syncStatus,syncActions,pushBlock,pushChanges,commitWorkingCopy,sameRemote,type Remote,type Credentials} from './polygon'
 
 import {languageDiff,incomingLanguages,resolveLanguages,languageChanges} from './languageSync'
 type Preview = {
@@ -217,7 +217,7 @@ export class Workspace {
     const secret=auth.secret || this.auth?.secret
     if(!key||!secret||Boolean(auth.key)!==Boolean(auth.secret)) throw Error('Введите ключ и секрет вместе.')
     const credentials={key,secret,id:auth.id,pin:auth.pin}
-    const api=new Polygon(credentials)
+    const api=new Polygon(credentials,join(app.getPath('userData'),'polygon-cache'))
     return {api,identity:hash(key)+'/'+auth.id,session:{id:auth.id,key,secret}}
   }
   private async compare(source:Preview['source'],request:Request,p:Project) {
@@ -302,6 +302,7 @@ export class Workspace {
   private async transferSet(request:Request,p:Project,action:string){
     const plan=this.current(request,p)
     const {api,identity}=this.connect(request.auth)
+    api.progress=this.progress
     const {remote}=plan
     if(plan.source!=='polygon'||!remote||identity!==plan.identity||remote.access!=='OWNER'||
       !(await this.store.binding(p.root,identity)).base) throw Error('Сначала сравните свою привязанную задачу.')
@@ -554,29 +555,25 @@ export class Workspace {
     return {kind:'archive' as const,count,revision:plan.revision}
   }
   private async importWithTests(api:Polygon,identity:string,existing?:{project:Project;revision:number|null}){
-    const {checkImportTests,keepPackage,NoPackageError}=await import('./packages.js')
-    api.progress?.step('Поиск актуального ZIP')
-    const plan=await api.packageInfo().catch(error=>{
-      if(!(error instanceof NoPackageError)||!error.owner||existing) throw error
-      return undefined
-    })
+    const {checkImportTests,keepPackage,currentPackage}=await import('./packages.js')
     api.progress?.step('Условие и переводы')
-    const remote=await api.read()
-    const current=plan&&plan.revision===remote.revision&&remote.working===remote.revision&&remote.modified===false
-    if(!current&&(existing||remote.access!=='OWNER'||remote.working!==remote.revision))
-      throw Error('Для импорта нужен готовый пакет текущей ревизии без правок в рабочей копии. '+
-        (plan?'Пакет r'+plan.revision+', ':'')+'задача r'+remote.revision+'. Проверьте рабочую копию в Polygon.')
+    const remote=await api.read(false,true)
+    if(remote.working!==remote.revision||!Number.isSafeInteger(remote.revision)||remote.revision<0)
+      throw Error('Проверьте ревизию рабочей копии Polygon.')
     if(existing&&existing.revision!==remote.revision)
       throw Error('Общая ревизия отличается от пакета. Сравните задачу с Polygon перед загрузкой тестов.')
     const temp=await fs.mkdtemp(join(tmpdir(),'polydesk-package-'))
-    const file=join(temp,'package.zip')
+    let current:Awaited<ReturnType<typeof currentPackage>>
     try {
+      const cache=await api.cache?.(remote)
+      current=await currentPackage(api,remote,temp,cache)
+      if(!current&&remote.access!=='OWNER') throw Error('Для импорта нужен готовый пакет текущей ревизии без правок в рабочей копии.')
+
       let tests:TestPlan,examples:Project['data']['examples'],message:string
       let resources:Resources=new Map(),templates:string[]|undefined
       let recheck:(()=>Promise<void>)|undefined
       if(current){
-        api.progress?.step('Загрузка ZIP с тестами')
-        const count=await api.downloadPackage(plan,file)
+        const {file,count}=current
         api.progress?.step('Проверка ZIP',count,count)
         const {readArchive}=await import('./archive.js')
         const archive=await readArchive(file,this.chooseName)
@@ -593,9 +590,17 @@ export class Workspace {
         }
         tests.digests=new Map()
         const editable=[...tests.files.keys()].filter(name=>!name.endsWith('.a')).length
+        const answers=tests.files.size-editable
+        if(answers&&answers!==editable) throw Error('В ZIP неполный набор ответов.')
+        if(!answers&&remote.access==='OWNER'){
+          const solutions=await api.call('problem.solutions',{problemId:String(remote.id)}) as {tag:string}[]
+          if(!Array.isArray(solutions)||solutions.some(s=>typeof s?.tag!=='string'||s.tag==='MA'))
+            throw Error('В ZIP нет ожидаемых ответов.')
+        }
         message='Импортировано тестов: '+editable+'. Дополнительных файлов: '+(tests.materials?.entries.size??0)+'.'
+        if(!answers) message+=remote.access==='OWNER'?' Без ответов — нет основного решения.':' В ZIP нет ответов.'
       } else {
-        const working=await importWorkingSet(api,remote,temp)
+        const working=await importWorkingSet(api,remote,temp,{cache})
         tests=working.tests
         examples=working.examples
         recheck=working.recheck
@@ -604,20 +609,26 @@ export class Workspace {
       }
       if(!existing){
         api.progress?.step('Ресурсы условия')
-        if(remote.book) try {
+        if(remote.book){
           const packages=templates?.length?templates:await api.statementPackages()
           if(packages.length) remote.book.packages=packages
-        } catch {message+=' Не удалось прочитать statements.ftl. Проверьте пакеты LaTeX через «+».'}
+        }
         const names=allImages(remote.data,remote.book)
         if(!current) for(const name of await api.imageNames()) if(imageName.test(name)) names.add(name)
         await fetchImages(api,names,resources)
       }
       api.progress?.step('Повторная сверка')
       await recheck?.()
-      if(!sameRemote(remote,await api.read())) throw Error('Во время загрузки задача изменилась. Повторите импорт.')
+      await verifyImport(api,remote,()=>api.read(),cache)
       api.progress?.installing()
+      const bind=async(root:string)=>{
+        await this.store.bindTests(root,identity,packageSnapshot(tests,remote.revision))
+        if(existing) return
+        try {await this.store.bind(root,identity,remote.data,remote.revision,remote.book,{statement:true,tests:true})}
+        catch(error){await this.store.bindTests(root,identity,null);throw error}
+      }
       const project=existing?.project??await this.createLocal({...remote.data,printSections:remote.printSections,book:remote.book,examples},
-        undefined,tests,'polygon-'+remote.id,resources)
+        undefined,tests,'polygon-'+remote.id,resources,bind)
       if(existing){
         ensureDisk(project,await openProject(project.root))
         const {installMaterials}=await import('./materials.js')
@@ -626,33 +637,38 @@ export class Workspace {
           const undoImages=await saveResources(project.root,resources)
           try {
             if(resources.size) await readResources(project.root)
-            await installTests(project.root,tests,undefined,true)
+            await fillTests(project.root,tests,()=>bind(project.root))
           } catch(e){await undoImages?.();throw e}
         } catch(e){await rollback?.();throw e}
       }
-      try {
-        await this.store.bindTests(project.root,identity,packageSnapshot(tests,remote.revision))
-      } catch {
-        await this.store.bindTests(project.root,identity,null).catch(()=>{})
-        message+=' Не удалось сохранить снимок тестов для сравнения.'
-      }
       message+=await this.rememberTests(project)
-      if(current) try {message+=' Исходный пакет: '+await keepPackage(file,project.root,remote.id,remote.revision)+'.'}
+      if(current) try {message+=' Исходный пакет: '+await keepPackage(current.file,project.root,remote.id,remote.revision)+'.'}
       catch {message+=' Не удалось сохранить исходный ZIP. Скачайте его отдельно.'}
       return {project,remote,message}
+    } catch(error){
+      api.progress?.check()
+      if(!polygonFailures(error).length) await current?.invalidate()
+      throw error
     } finally {await fs.rm(temp,{recursive:true,force:true})}
   }
-  private async download(request:Request) {
+  private async withProgress<T>(operation:(progress:ImportProgress)=>Promise<T>){
     const progress=this.progress=new ImportProgress(value=>this.win.webContents?.send('import-progress',value))
     try {
-      const result=await this.downloadParts(request,progress)
-      if(result?.kind==='state') result.warning+=' '+progress.summary()
-      if(result?.kind==='existing') result.message+=' '+progress.summary()
+      const result=await operation(progress)
+      progress.check()
       return result
     } catch(error){
       progress.check()
       throw error
     } finally {this.progress=undefined}
+  }
+  private download(request:Request){
+    return this.withProgress(async progress=>{
+      const result=await this.downloadParts(request,progress)
+      if(result?.kind==='state') result.warning+=' '+progress.summary()
+      if(result?.kind==='existing') result.message+=' '+progress.summary()
+      return result
+    })
   }
   private async downloadParts({auth,parts={statement:true,tests:true},draft}:Request,progress:ImportProgress) {
     if(typeof parts?.statement!=='boolean'||typeof parts.tests!=='boolean') throw Error('Проверьте выбор частей задачи.')
@@ -718,11 +734,9 @@ export class Workspace {
     }
     const {api,identity,session}=this.connect(auth)
     api.progress=progress
-    const {project,remote,message}=await this.importWithTests(api,identity)
+    const {project,message}=await this.importWithTests(api,identity)
     this.auth=session
     this.warning=message
-    try {await this.store.bind(project.root,identity,remote.data,remote.working,remote.book,parts)}
-    catch {this.warning+=' Общая версия недоступна. При следующем сравнении проверьте все различия.'}
     return this.saved(project,session.id)
   }
   async handle(action:string,request:Request) {
@@ -910,7 +924,8 @@ export class Workspace {
       case 'disk':case 'polygon':return this.compare(action,request,p)
       case 'reviewPull':case 'reviewPush':return this.review(request,p,action==='reviewPush')
       case 'commit':return this.commit(request,p)
-      case 'mapTests':case 'compareTests':case 'pullTests':case 'updateTests':return this.transferSet(request,p,action)
+      case 'mapTests':case 'compareTests':return this.withProgress(()=>this.transferSet(request,p,action))
+      case 'pullTests':case 'updateTests':return this.transferSet(request,p,action)
       case 'reviewTest':case 'pushTest':return this.testTransfer(request,p,action==='pushTest')
       case 'accept':case 'push':case 'pushCommit':return this.apply(request,p,action)
       default:throw Error('Неизвестная операция.')

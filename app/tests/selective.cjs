@@ -16,6 +16,10 @@ async function test(){
         const method=url.split('/').pop()
         const id=Number(body.get('problemId')||body.get('id'))
         globalThis.calls.push(method)
+        if(globalThis.limit&&method==='problem.tests'){
+          globalThis.limit=false
+          return new Response(null,{status:429,headers:{'Retry-After':'3'}})
+        }
         if(id===103&&method==='problem.info') return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)))
         const revision=globalThis.rev??7
         const result={
@@ -24,7 +28,7 @@ async function test(){
           'problem.statements':{russian:{name:'Название',legend:'Текст',input:'a',output:'b'}},
           'problem.tests':Array.from({length:120},(_,i)=>({index:i+1,manual:true,useInStatements:i===0,
             inputBase64:'NDIK',outputForStatement:i===0?'ответ':undefined})),
-          'problem.solutions':[],'problem.viewTestGroup':[]
+          'problem.packages':[],'problem.solutions':[],'problem.viewTestGroup':[]
         }[method]
         if(!result) throw Error(method)
         return Response.json({status:'OK',result})
@@ -73,7 +77,7 @@ async function test(){
       const calls=await app.evaluate(()=>globalThis.calls)
       assert.equal(calls.includes('problem.statements'),statement)
       assert.equal(calls.includes('problem.tests'),!statement)
-      assert.ok(!calls.includes('problem.packages'))
+      assert.equal(calls.includes('problem.packages'),!statement)
       if(statement) await click('tests')
       await at('fillPart').waitFor()
       await capture(page,'missing-'+theme)
@@ -98,6 +102,17 @@ async function test(){
       assert.equal(meta.examples[0].output,'ответ')
       assert.equal(await fs.readFile(join(root,'tests/120'),'utf8'),'42\n')
     }
+    await click('receive')
+    await app.evaluate(()=>{globalThis.limit=true})
+    await at('compareTests').click()
+    await page.waitForFunction(()=>document.querySelector('#importProgress').textContent.includes('429'))
+    assert.ok(await at('cancelImport').isVisible())
+    await page.keyboard.press('Escape')
+    await ready()
+    assert.match(await at('problemError').textContent(),/отмен/)
+    await click('compareTests')
+    await page.getByText('Тесты и группы совпадают.').waitFor()
+    await click('dismiss')
     await click('transfer')
     await at('problemId').fill('103')
     await at('importTests').uncheck()
@@ -111,4 +126,54 @@ async function test(){
     console.log('OK: selective import, both directions, 120 tests, revision warning, cancellation and both themes')
   } finally {await close()}
 }
-test().catch(error=>{console.error(error);process.exitCode=1})
+
+async function restart(){
+  const profile=await fs.mkdtemp(join(require('node:os').tmpdir(),'polydesk-resume-'))
+  try {
+    for(const retry of [false,true]){
+      const {app,page,close,tasks,errors}=await launch(profile)
+      try {
+        page.setDefaultTimeout(16000)
+        await app.evaluate((_,retry)=>{
+          globalThis.answers=[]
+          globalThis.fetch=async(url,{body})=>{
+            const method=url.split('/').pop()
+            if(method==='problem.testAnswer'){
+              const i=body.get('testIndex')
+              globalThis.answers.push(i)
+              if(!retry&&i==='2')throw Error('Обрыв сети')
+              return new Response('answer '+i)
+            }
+            const result={
+              'problems.list':[{id:104,owner:'user',accessType:'OWNER',name:'task',revision:7,workingCopyRevision:7,modified:false}],
+              'problem.info':{timeLimit:1000,memoryLimit:128},'problem.packages':[],
+              'problem.tests':[1,2].map(index=>({index,manual:true,useInStatements:false,inputBase64:'NDIK'})),
+              'problem.solutions':[{tag:'MA'}],'problem.viewTestGroup':[]
+            }[method]
+            if(!result)throw Error(method)
+            return Response.json({status:'OK',result})
+          }
+        },retry)
+        const at=id=>page.locator('#'+id)
+        await command(page,'transfer')
+        await at('problemId').fill('104')
+        await at('key').fill('fake')
+        await at('secret').fill('fake')
+        await at('importStatement').uncheck()
+        await at('download').click()
+        const root=join(tasks,'polygon-104')
+        if(!retry){
+          await page.getByText(/Обрыв сети/).first().waitFor()
+          await assert.rejects(fs.stat(root),{code:'ENOENT'})
+        } else {
+          await at('completeImport').waitFor()
+          for(const i of [1,2])assert.equal(await fs.readFile(join(root,'tests/0'+i+'.a'),'utf8'),'answer '+i)
+        }
+        assert.deepEqual(await app.evaluate(()=>globalThis.answers),retry?['2']:['1','2'])
+        assert.deepEqual(errors,[])
+      } finally {await close()}
+    }
+    console.log('OK: interrupted download resumes after Electron restart')
+  } finally {await fs.rm(profile,{recursive:true,force:true,maxRetries:3})}
+}
+test().then(restart).catch(error=>{console.error(error);process.exitCode=1})

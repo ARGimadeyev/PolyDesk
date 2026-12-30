@@ -389,24 +389,25 @@ test('ограничение частоты Polygon без JSON не приво�
   assert.equal(requests,1)
 })
 
-test('после HTTP 429 чтение списка тестов повторяется один раз, постоянный лимит останавливает Pull',async t=>{
+test('после HTTP 429 чтение списка тестов повторяется с ограничением, постоянный лимит останавливает Pull',async t=>{
   let requests=0
   t.mock.method(global,'fetch',async()=>{
     requests++
     return requests===2?Response.json({status:'OK',result:[]}):new Response('Slow down',{status:429})
   })
   const api=new Polygon({id:'123',key:'key',secret:'secret'})
+  t.mock.method(require('node:timers/promises'),'setTimeout',async()=>{})
   const read=()=>api.call('problem.tests',{problemId:'123',testset:'tests'})
   assert.deepEqual(await read(),[])
   assert.equal(requests,2)
   await assert.rejects(read(),error=>{
     assert.match(error.message,/429/)
     assert.deepEqual(require('../dist/polygon').polygonFailures(error),[
-      {method:'problem.tests',status:429},{method:'problem.tests',status:429}
+      {method:'problem.tests',status:429},{method:'problem.tests',status:429},{method:'problem.tests',status:429}
     ])
     return true
   })
-  assert.equal(requests,4)
+  assert.equal(requests,5)
 })
 
 test('проверки владельца из разных подключений PolyDesk выдерживают общий интервал',async t=>{
@@ -484,4 +485,24 @@ test('PD-52 · ядро ограничивает действия правами
   assert.deepEqual(allowed({...owner,access:'READ'}),{compareTests:false,addTest:false,commit:false})
   assert.deepEqual(allowed({...owner,working:6}),{compareTests:false,addTest:false,commit:false})
   assert.deepEqual(allowed({...owner,data:{...base,title:'IDE'}}),{compareTests:true,addTest:false,commit:false})
+})
+
+test('Retry-After в секундах и HTTP-date распространяется на второй клиент',async t=>{
+  const {ImportProgress}=require('../dist/importProgress')
+  const auth={id:'123',key:'key',secret:'secret'}
+  const api=new Polygon(auth),second=new Polygon(auth)
+  const sent=[],waits=[],progress=[]
+  api.progress=new ImportProgress(e=>progress.push(e.stage))
+  const timers=require('node:timers/promises')
+  t.mock.method(timers,'setTimeout',async ms=>waits.push(ms))
+  t.mock.method(global,'fetch',async url=>{
+    sent.push(url.split('/').pop())
+    if(sent.length===1)return new Response(null,{status:429,headers:{'Retry-After':'12'}})
+    if(sent.length===3)return new Response(null,{status:429,headers:{'Retry-After':new Date(Date.now()+22000).toUTCString()}})
+    return Response.json({status:'OK',result:[]})
+  })
+  await Promise.all([api.call('problem.files',{}),second.call('problem.info',{})])
+  assert.deepEqual(sent,['problem.files','problem.info','problem.files','problem.files'])
+  assert.ok(waits.some(ms=>ms>11000)&&waits.some(ms=>ms>20000))
+  assert.ok(progress.some(s=>s.includes('429')))
 })

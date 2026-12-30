@@ -74,7 +74,7 @@ ipcMain.handle('project', async (e, action:string, request:Request) => {
   } catch(error) {
     const code=(error as NodeJS.ErrnoException | undefined)?.code
     let reason=error instanceof Error ? error.message : 'Не удалось выполнить операцию.'
-    if(action==='save'||action==='copy') {
+    if(['save','copy','download','compareTests','mapTests','pullTests'].includes(action)) {
       if(code==='EACCES'||code==='EPERM') reason='Нет прав на запись в эту папку.'
       if(code==='EROFS') reason='Папка доступна только для чтения.'
       if(code==='ENOSPC'||code==='EDQUOT') reason='Недостаточно места для записи.'

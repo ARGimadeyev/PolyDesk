@@ -55,11 +55,8 @@ test('по ID всегда скачивается полный пакет, по�
 test('ошибка пакета, неполный набор и смена ревизии не оставляют пустую задачу',async t=>{
   const {api,remote,download,folder,file}=await setup(t)
   const original=api.packageInfo
-  const read=api.read
-  api.read=async()=>assert.fail('нет пакета, читать пустое условие не нужно')
   api.packageInfo=async()=>readyPackage([],remote)
   await assert.rejects(download(),/Нет готового пакета с тестами.*Соберите/)
-  api.read=read
   api.packageInfo=original
   remote.modified=true
   await assert.rejects(download(),/рабочей копии/)
@@ -738,6 +735,7 @@ async function syncedTests(t,duplicate=false,closed=false){
     group:i&&!identical?'B':'A',useInStatements:!closed&&(i===0||identical)}))
   const groups=['A','B'].map((name,i)=>({name,pointsPolicy:'EACH_TEST',feedbackPolicy:'COMPLETE',dependencies:i?['A']:[]}))
   const actions=[]
+  api.packageInfo=async()=>readyPackage([],{accessType:'OWNER'})
   api.summary=async()=>({owner:remote.owner,accessType:remote.access,id:5,name:'sum',revision:7,workingCopyRevision:7,modified:remote.modified})
   api.call=async method=>{
     actions.push(method)
@@ -2153,6 +2151,7 @@ test('PD-11 · при импорте с сайта исходная размет
   const xml=(await fs.readFile('../docs/examples/judging.xml','utf8'))
   await makeArchive(file,'<problem revision="7">'+xml+'</problem>',{'tests/01.a':'3\n','tests/02':'2 3\n','tests/02.a':'5\n'})
   Object.assign(remote,{owner:'me',access:'OWNER',name:'sum'})
+  api.summary=async()=>({...remote,accessType:remote.access,workingCopyRevision:remote.working})
   api.call=async method=>{
     assert.equal(method,'problem.tests')
     return [{index:1,useInStatements:true,inputForStatement:'\\multitest\n\\testcase\n1 2\n',interactionLogForStatement:'before'},
@@ -2237,7 +2236,7 @@ async function selective(t){
   const f=await workingCopy(t)
   const {workspace,api,remote}=f
   const auth={id:'5',key:'fake',secret:'fake'}
-  api.packageInfo=()=>assert.fail('частичный импорт обратился к пакетам')
+  api.packageInfo=()=>assert.fail('изменённая рабочая копия обратилась к пакетам')
   api.metadata=async()=>({...structuredClone(remote),book:undefined,data:{...remote.data,title:remote.name,legend:'',input:'',output:'',notes:''}})
   const get=(statement,tests,w=workspace)=>w.handle('download',{auth,parts:{statement,tests},draft:w.project?.data})
   return {...f,get,auth}
