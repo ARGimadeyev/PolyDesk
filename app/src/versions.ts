@@ -144,7 +144,9 @@ function importParts(value:unknown):Parts|undefined {
   if(value===undefined) return
   if(!value||typeof value!=='object'||!('statement' in value)||!('tests' in value)||
     typeof value.statement!=='boolean'||typeof value.tests!=='boolean') throw Error('Повреждены сведения об импорте.')
-  return {statement:value.statement,tests:value.tests}
+  const programs='programs' in value?value.programs:undefined
+  if(programs!==undefined&&typeof programs!=='boolean') throw Error('Повреждены сведения об импорте файлов.')
+  return {statement:value.statement,tests:value.tests,...(programs!==undefined&&{programs})}
 }
 export class Storage {
   constructor(private dir:string) {}

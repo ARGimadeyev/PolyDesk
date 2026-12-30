@@ -170,7 +170,11 @@ async function downloadSet(api:Api,remote:Remote,root:string,width:number,base?:
     return {name:g.name,id:g.name,points:points.get(g.name)??'',dependencies:g.dependencies,
       feedbackPolicy:g.feedbackPolicy.toLowerCase(),pointsPolicy:g.pointsPolicy.toLowerCase().replace('_','-')}
   })
-  const recheck=async()=>{if(!equal(first,await metadata())) throw stale()}
+  const recheck=async()=>{
+    const checked=await metadata()
+    if(!equal(first,checked)) throw stale()
+    return checked
+  }
   // A clean revision is immutable. Re-read mutable metadata and always recheck before writes.
   if(base){
     if(!clean) await recheck()
@@ -182,11 +186,11 @@ async function downloadSet(api:Api,remote:Remote,root:string,width:number,base?:
   }
   const files=(await testDisk(root)).files
   if(files.size!==rows.length*(hasAnswers?2:1)) throw stale()
-  return {first,modified,rows,groups,files,dir,hasAnswers,recheck,clean,cache}
+  return {first,modified,rows,groups,files,dir,hasAnswers,recheck,clean,cache,archive}
 }
 
 export async function importWorkingSet(api:Api,remote:Remote,root:string,fallback?:{cache?:PolygonCache}){
-  const {first,rows,groups,files,dir,hasAnswers,recheck,clean,cache}=await downloadSet(api,remote,root,2,undefined,false,fallback)
+  const {first,rows,groups,files,dir,hasAnswers,recheck,clean,cache,archive}=await downloadSet(api,remote,root,2,undefined,false,fallback)
   const {timeLimitMs,memoryLimitMb}=remote.data
   const node=parseJudging('<judging><testset name="tests"><time-limit>'+timeLimitMs+'</time-limit>'+
     '<memory-limit>'+memoryLimitMb*1048576+'</memory-limit><input-path-pattern>tests/%02d</input-path-pattern>'+
@@ -195,7 +199,7 @@ export async function importWorkingSet(api:Api,remote:Remote,root:string,fallbac
     rows:rows.map(r=>({...r,id:''})),groups:groups.map(g=>({...g,id:''}))})
   if(Buffer.byteLength(judging)>16*1024**2) throw Error('Размер judging.xml превышает 16 МиБ.')
   const examples=await initialExamples(rows,dir,hasAnswers)
-  return {tests:{staged:true as const,path:dir,files,judging,script:first.script},examples,count:rows.length,hasAnswers,cache,recheck:clean?undefined:recheck}
+  return {tests:{staged:true as const,path:dir,files,judging,script:first.script},examples,count:rows.length,hasAnswers,cache,first,archive,recheck:clean?undefined:recheck}
 }
 
 async function fetchSet(api:Api,remote:Remote,root:string,width:number,base:TestSnapshot,mapping?:RowMapping|'preview',afterWrite=false){

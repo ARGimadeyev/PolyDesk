@@ -123,27 +123,38 @@ export async function readPrograms(root:string):Promise<ProgramCatalog>{
   }
 
   const generators=new Set<string>()
-  for(const set of children(judging,'testset')){
-    const testset=set.getAttribute('name')??''
-    for(const [i,test] of nested(set,'tests','test').entries()){
-      if(test.getAttribute('method')!=='generated') continue
-      const cmd=test.getAttribute('cmd')??''
-      const command:Command={testset,index:i+1,cmd}
-      commands.push(command)
-      const token=cmd.trim().split(/\s+/,1)[0]
-      const match=byCommand.get(token)
-      const where='tests/judging.xml · '+testset.slice(0,100)+' №'+(i+1)+' · '+cmd.slice(0,200)+': '
-      if(!token) diagnostics.push(where+'отсутствует cmd.')
-      else if(!safeMaterialPath(token)) diagnostics.push(where+'опасный путь генератора.')
-      else if(!match) diagnostics.push(where+'генератор не найден в files/executables.')
-      else if(!match.path) diagnostics.push(where+'неоднозначный или опасный source в files/executables.')
-      else if(match.other) diagnostics.push(where+'неоднозначное имя генератора: '+match.path+', '+match.other)
-      else if(!executables.has(match.path)) diagnostics.push(where+'недоступен исходник '+match.path)
-      else {
-        command.path=match.path
-        generators.add(match.path)
-      }
+  function resolve(testset:string,index:number,cmd:string,source:string){
+    const command:Command={testset,index,cmd}
+    commands.push(command)
+    const token=cmd.trim().split(/\s+/,1)[0]
+    const match=byCommand.get(token)
+    const where=source+' · '+testset.slice(0,100)+' №'+index+' · '+cmd.slice(0,200)+': '
+    if(!token) diagnostics.push(where+'отсутствует cmd.')
+    else if(!safeMaterialPath(token)) diagnostics.push(where+'опасный путь генератора.')
+    else if(!match) diagnostics.push(where+'генератор не найден в files/executables.')
+    else if(!match.path) diagnostics.push(where+'неоднозначный или опасный source в files/executables.')
+    else if(match.other) diagnostics.push(where+'неоднозначное имя генератора: '+match.path+', '+match.other)
+    else if(!executables.has(match.path)) diagnostics.push(where+'недоступен исходник '+match.path)
+    else {
+      command.path=match.path
+      generators.add(match.path)
     }
+  }
+  for(const set of children(judging,'testset')){
+    for(const [i,test] of nested(set,'tests','test').entries()){
+      if(test.getAttribute('method')==='generated')
+        resolve(set.getAttribute('name')??'',i+1,test.getAttribute('cmd')??'','tests/judging.xml')
+    }
+  }
+  if(materials?.index.workingCopy){
+    // The editable test sheet wins once present. Until then use original Polygon indices.
+    const {commands,unavailable}=JSON.parse(materials.raw).workingCopy
+    if(!judging&&Array.isArray(commands)) for(const item of commands){
+      if(!Number.isSafeInteger(item?.index)||item.index<1||typeof item.scriptLine!=='string') throw Error('Проверьте workingCopy.commands.')
+      resolve('tests',item.index,item.scriptLine,'polygon/files.json')
+    }
+    if(Array.isArray(unavailable)) for(const name of unavailable)
+      if(typeof name==='string') diagnostics.push('Нет исходника в API Polygon: '+name)
   }
   const assigned=new Set(programs.map(p=>p.path))
   for(const file of executables.values()){
@@ -184,8 +195,8 @@ async function preview(root:string,path:string,catalog:ProgramCatalog){
   if(fileStamp(stat)!==fileStamp(await fs.lstat(physical,{bigint:true}))) throw changed()
   const assigned=catalog.programs.filter(p=>p.path===path)
   const dependencies=catalog.resources.filter(r=>r.path===path||assigned.some(p=>
-    (!r.assets.length||r.assets.includes(p.role))&&(!r.forType||!p.type||r.forType==='*'||r.forType===p.type||
-      r.forType.endsWith('*')&&p.type.startsWith(r.forType.slice(0,-1)))))
+    (!r.assets.length||r.assets.includes(p.role))&&(!r.forType||!p.type||
+      r.forType.split(/[;:]/).some(type=>type===p.type||type.endsWith('*')&&p.type!.startsWith(type.slice(0,-1))))))
   return {...item,physical,assigned,dependencies,stamp:fileStamp(stat),...describe(bytes,Number(stat.size))}
 }
 

@@ -21,16 +21,20 @@ async function test(){
           return new Response(null,{status:429,headers:{'Retry-After':'3'}})
         }
         if(id===103&&method==='problem.info') return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason)))
+        if(method==='problem.viewFile')return new Response('check\r\n')
+        if(method==='problem.script')return new Response('')
         const revision=globalThis.rev??7
         const result={
           'problems.list':[{id,owner:'user',name:'task',accessType:'OWNER',revision,workingCopyRevision:revision,modified:false}],
-          'problem.files':{resourceFiles:[]},'problem.info':{timeLimit:1000,memoryLimit:128},
+          'problem.files':{resourceFiles:[],sourceFiles:[{name:'check.cpp',length:7,sourceType:'cpp.g++17'}],auxFiles:[]},
+          'problem.checker':'check.cpp','problem.interactor':null,'problem.validator':null,
+          'problem.extraValidators':[],'problem.checkerTests':[],'problem.validatorTests':[],'problem.materials':[],'problem.info':{timeLimit:1000,memoryLimit:128},
           'problem.statements':{russian:{name:'Название',legend:'Текст',input:'a',output:'b'}},
           'problem.tests':Array.from({length:120},(_,i)=>({index:i+1,manual:true,useInStatements:i===0,
             inputBase64:'NDIK',outputForStatement:i===0?'ответ':undefined})),
           'problem.packages':[],'problem.solutions':[],'problem.viewTestGroup':[]
         }[method]
-        if(!result) throw Error(method)
+        if(result===undefined) throw Error(method)
         return Response.json({status:'OK',result})
       }
     })
@@ -64,6 +68,8 @@ async function test(){
         await at('changeKey').click()
         assert.equal(await at('key').inputValue(),'')
       }
+      assert.equal(await at('importPrograms').count(),1)
+      assert.ok(!await at('importPrograms').isChecked())
       const statement=id===101
       await at(statement?'importTests':'importStatement').uncheck()
       if(statement){
@@ -95,7 +101,19 @@ async function test(){
       await at('download').click()
       await at('importProgress').waitFor()
       await ready()
+      await at('completeImport').waitFor()
+      await click('files')
+      await at('fillPart').waitFor()
+      await click('fillPart')
+      assert.ok(await at('importStatement').isDisabled()&&await at('importTests').isDisabled())
+      assert.ok(await at('download').isDisabled())
+      await at('importPrograms').check()
+      await click('download')
       await at('completeImport').waitFor({state:'hidden'})
+      await click('files')
+      assert.match(await at('programInfo').innerText(),/Чекер/)
+      assert.equal(await at('programText').textContent(),'check\r\n')
+      await click('statement')
       assert.equal(await at('text').inputValue(),'Текст')
       const root=join(tasks,'polygon-'+id)
       const meta=JSON.parse(await fs.readFile(join(root,'problem.json')))

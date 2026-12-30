@@ -1,4 +1,5 @@
 import {ImportProgress,type Parts} from './importProgress'
+import {importWorkingPrograms} from './programImport'
 import {partialImport} from './partialImport'
 import {isDeepStrictEqual as equal} from 'node:util'
 import {pathToFileURL} from 'node:url'
@@ -281,7 +282,8 @@ export class Workspace {
         translations=undefined
         const baseRevision=parts.tests?(await this.store.testBase(p.root))?.revision??null:null
         sync={...sync,baseRevision,push:false,pull:false,status:parts.tests?
-          'Условие не импортировано. Доступна сверка тестов.':'Загружены только название и лимиты.'}
+          'Условие не импортировано. Доступна сверка тестов.':parts.programs?
+          'Программы загружены. Условие и тесты не импортированы.':'Загружены только название и лимиты.'}
       }
     }
     const merge=mergeFields(common,local,other)
@@ -554,10 +556,10 @@ export class Workspace {
     const count=await api.downloadPackage(plan,out.filePath)
     return {kind:'archive' as const,count,revision:plan.revision}
   }
-  private async importWithTests(api:Polygon,identity:string,existing?:{project:Project;revision:number|null}){
+  private async importWithTests(api:Polygon,identity:string,existing?:{project:Project;revision:number|null},programs?:boolean){
     const {checkImportTests,keepPackage,currentPackage}=await import('./packages.js')
     api.progress?.step('Условие и переводы')
-    const remote=await api.read(false,true)
+    const remote=await api.read(programs===true,true)
     if(remote.working!==remote.revision||!Number.isSafeInteger(remote.revision)||remote.revision<0)
       throw Error('Проверьте ревизию рабочей копии Polygon.')
     if(existing&&existing.revision!==remote.revision)
@@ -576,13 +578,13 @@ export class Workspace {
         const {file,count}=current
         api.progress?.step('Проверка ZIP',count,count)
         const {readArchive}=await import('./archive.js')
-        const archive=await readArchive(file,this.chooseName)
+        const archive=await readArchive(file,this.chooseName,programs!==false)
         if(archive.revision!==remote.revision) throw Error('Ревизия архива не совпадает с задачей.')
         tests=archive.tests
         examples=archive.data.examples
         resources=archive.resources
         templates=archive.data.book?.packages
-        checkImportTests(tests,count)
+        checkImportTests(tests,count,archive.materialPaths)
         if(remote.access==='OWNER'){
           const list=await api.call('problem.tests',{problemId:String(remote.id),testset:'tests',noInputs:'true'})
           importSamples(tests,examples,list as Parameters<typeof importSamples>[2])
@@ -603,14 +605,23 @@ export class Workspace {
         const working=await importWorkingSet(api,remote,temp,{cache})
         tests=working.tests
         examples=working.examples
-        recheck=working.recheck
+        const imported=programs?await importWorkingPrograms(api,remote,temp,cache,this.chooseName,working.first):undefined
+        recheck=async()=>{
+          const checked=await working.recheck?.()
+          await imported?.recheck(checked)
+        }
         message='Из рабочей копии Polygon импортировано тестов: '+working.count+'. '+
-          (working.hasAnswers?'':'Без ответов — нет основного решения. ')+'ZIP и материалы пакета не загружены.'
+          (working.hasAnswers?'':'Без ответов — нет основного решения. ')
+        if(imported){
+          tests.materials=imported.materials
+          templates=imported.packages
+          message+=imported.message
+        } else message+='ZIP и материалы пакета не загружены.'
       }
       if(!existing){
         api.progress?.step('Ресурсы условия')
         if(remote.book){
-          const packages=templates?.length?templates:await api.statementPackages()
+          const packages=templates??await api.statementPackages()
           if(packages.length) remote.book.packages=packages
         }
         const names=allImages(remote.data,remote.book)
@@ -619,12 +630,12 @@ export class Workspace {
       }
       api.progress?.step('Повторная сверка')
       await recheck?.()
-      await verifyImport(api,remote,()=>api.read(),cache)
+      await verifyImport(api,remote,()=>api.read(programs===true),cache)
       api.progress?.installing()
       const bind=async(root:string)=>{
         await this.store.bindTests(root,identity,packageSnapshot(tests,remote.revision))
         if(existing) return
-        try {await this.store.bind(root,identity,remote.data,remote.revision,remote.book,{statement:true,tests:true})}
+        try {await this.store.bind(root,identity,remote.data,remote.revision,remote.book,{statement:true,tests:true,programs:programs??!!tests.materials})}
         catch(error){await this.store.bindTests(root,identity,null);throw error}
       }
       const project=existing?.project??await this.createLocal({...remote.data,printSections:remote.printSections,book:remote.book,examples},
@@ -642,7 +653,7 @@ export class Workspace {
         } catch(e){await rollback?.();throw e}
       }
       message+=await this.rememberTests(project)
-      if(current) try {message+=' Исходный пакет: '+await keepPackage(current.file,project.root,remote.id,remote.revision)+'.'}
+      if(current&&programs!==false) try {message+=' Исходный пакет: '+await keepPackage(current.file,project.root,remote.id,remote.revision)+'.'}
       catch {message+=' Не удалось сохранить исходный ZIP. Скачайте его отдельно.'}
       return {project,remote,message}
     } catch(error){
@@ -671,7 +682,7 @@ export class Workspace {
     })
   }
   private async downloadParts({auth,parts={statement:true,tests:true},draft}:Request,progress:ImportProgress) {
-    if(typeof parts?.statement!=='boolean'||typeof parts.tests!=='boolean') throw Error('Проверьте выбор частей задачи.')
+    if(typeof parts?.statement!=='boolean'||typeof parts.tests!=='boolean'||parts.programs!==undefined&&typeof parts.programs!=='boolean') throw Error('Проверьте выбор частей задачи.')
     if(!auth || !/^[1-9]\d{0,14}$/.test(auth.id)) throw Error('Укажите ID задачи.')
     await this.library.ensureFolder(app.getPath('documents'))
     const dest=this.project&&await this.store.problemId(this.project.root)===auth.id?
@@ -683,11 +694,16 @@ export class Workspace {
     if(!active&&!this.canDiscard()) return
     const projectHere=existing?(active?this.project!:await openProject(root)):undefined
     const prior=existing?await this.store.parts(root):undefined
-    const add={statement:parts.statement&&!prior?.statement,tests:parts.tests&&!prior?.tests}
+    const add={statement:parts.statement&&!prior?.statement,tests:parts.tests&&!prior?.tests,
+      programs:parts.programs===undefined?undefined:parts.programs&&!prior?.programs}
+    if(existing&&!prior&&add.programs){
+      add.statement=false
+      add.tests=parts.tests&&!await this.store.testBase(root)&&(await entries(root)).every(name=>name==='README.md')
+    }
     const legacyTests=existing&&!prior&&parts.tests&&!parts.statement&&
       (await entries(root)).every(name=>name==='README.md')&&!await this.store.testBase(root)
     const firstPartial=!existing&&(!parts.statement||!parts.tests)
-    if(firstPartial||legacyTests||prior&&(add.statement||add.tests)){
+    if(firstPartial||legacyTests||existing&&add.programs||prior&&(add.statement||add.tests)){
       if(active&&draft&&projectHere&&(keys.some(k=>draft[k]!==projectHere.data[k])||
         !equal(draft.book,projectHere.data.book)||examplesChanged(draft,projectHere)))
         throw Error('Сначала сохраните локальные изменения.')
@@ -695,7 +711,7 @@ export class Workspace {
       api.progress=progress
       const result=await partialImport(api,this.store,identity,add,
         (data,tests,images,bind)=>this.createLocal(data,undefined,tests,'polygon-'+auth.id,images,bind),
-        projectHere?{project:projectHere,parts:prior}:undefined)
+        projectHere?{project:projectHere,parts:prior}:undefined,this.chooseName)
       this.auth=session
       this.warning=result.message+(add.tests?await this.rememberTests(result.project):'')
       return this.saved(result.project,auth.id)
@@ -718,7 +734,7 @@ export class Workspace {
           const {base,reason}=await this.store.binding(root,identity)
           if(missing){
             if(!base) throw Error(reason+' Загрузка тестов остановлена.')
-            message=(await this.importWithTests(api,identity,{project,revision:base.revision})).message+' '
+            message=(await this.importWithTests(api,identity,{project,revision:base.revision},parts.programs)).message+' '
             this.auth=session
           }
           if(base&&names.size){
@@ -734,7 +750,7 @@ export class Workspace {
     }
     const {api,identity,session}=this.connect(auth)
     api.progress=progress
-    const {project,message}=await this.importWithTests(api,identity)
+    const {project,message}=await this.importWithTests(api,identity,undefined,parts.programs)
     this.auth=session
     this.warning=message
     return this.saved(project,session.id)

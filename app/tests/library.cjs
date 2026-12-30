@@ -8,7 +8,9 @@ async function test(){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'PolyDesk коллекция '))
   const out=path.join(dir,'полный.zip')
   const file=path.join(dir,'source.zip')
-  await makeArchive(file,undefined,{'tests/01.a':'3\n','solutions/main.cpp':'// source'})
+  const xml='<problem revision="7"><judging><testset name="tests"><time-limit>1000</time-limit><memory-limit>134217728</memory-limit>'+
+    '<tests><test method="manual" sample="true"/></tests></testset></judging></problem>'
+  await makeArchive(file,xml,{'tests/01.a':'3\n','solutions/main.cpp':'// source'})
   const {app,page,close,errors}=await launch()
   page.setDefaultTimeout(14000)
   const at=id=>page.locator('#'+id)
@@ -29,8 +31,9 @@ async function test(){
           return new Response(Buffer.from(bytes,'base64'))
         const revision=id===125||!globalThis.currentPackage?8:7
         const result={
-          'problems.list':[{id,owner:'user',name:'task',accessType:'WRITE',revision,workingCopyRevision:revision,modified:false}],
+          'problems.list':[{id,owner:'user',name:'task',accessType:id===123?'OWNER':'WRITE',revision,workingCopyRevision:revision,modified:false}],
           'problem.packages':[{id:31,revision:7,type:'linux',state:'READY'}],
+          'problem.tests':[{index:1,manual:true,useInStatements:true}],
           'problem.files':{resourceFiles:[]},
           'problem.info':{timeLimit:1000,memoryLimit:128},
           'problem.statements':{russian:{name:'Задача '+id,legend:'Текст '+id,input:'a',output:'b'},english:{name:'Task',legend:'Text',tutorial:'Proof'}}
@@ -55,8 +58,9 @@ async function test(){
     await app.evaluate(()=>{globalThis.currentPackage=true})
     assert.ok(await at('importStatement').isChecked()&&await at('importTests').isChecked())
     assert.ok(await at('key').isHidden()&&await at('secret').isHidden())
+    await at('importPrograms').check()
     await click('download')
-    assert.equal(await text.inputValue(),'Текст 123')
+    assert.equal(await text.inputValue(),'Текст 123',await at('problemError').textContent())
     assert.deepEqual(await fs.readFile(path.join(dir,'polygon-123/polygon-123-r7.zip')),await fs.readFile(file))
     assert.equal(await fs.readFile(path.join(dir,'polygon-123/tests/01.a'),'utf8'),'3\n')
     assert.equal(await fs.readFile(path.join(dir,'polygon-123/polygon/materials/solutions/main.cpp'),'utf8'),'// source')

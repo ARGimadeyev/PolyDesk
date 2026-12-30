@@ -17,6 +17,8 @@ class RateLimitError extends Error {
 }
 const retryReads=new Set(['problems.list','problem.info','problem.statements','problem.tests',
   'problem.viewTestGroup','problem.testInput','problem.testAnswer','problem.packages','problem.solutions',
+  'problem.viewSolution','problem.checker','problem.validator','problem.extraValidators','problem.interactor',
+  'problem.checkerTests','problem.validatorTests','problem.materials',
   'problem.package','problem.files','problem.viewFile','problem.statementResources','problem.viewStatementResource','problem.script'])
 // Serialize admission through response headers. Sign only after the wait.
 // A limit applies to the whole process, including clients created for a new action.
@@ -35,7 +37,7 @@ function retryDelay(header:string|null,attempt:number){
 export type Credentials={id:string; key:string; secret:string; pin?:string}
 export type Remote={
   id:number; name:string; owner:string; revision:number; working:number|null; modified:boolean
-  access:string; data:Fields; book?:Book; printSections?:import('./model').PrintSections
+  access:string; data:Fields; info?:object; book?:Book; printSections?:import('./model').PrintSections
 }
 
 export function signed(method:string, values:Params, key:string, secret:string,
@@ -128,7 +130,7 @@ export class Polygon {
       body=form
     }
     const timeout=AbortSignal.timeout(method==='problem.package'?300000:
-      method==='problem.testInput'||method==='problem.testAnswer'?120000:25000)
+      ['problem.testInput','problem.testAnswer','problem.viewFile','problem.viewSolution'].includes(method)?120000:25000)
     let response:Response
     try {
       response=await fetch('https://polygon.codeforces.com/api/'+method,{
@@ -149,7 +151,8 @@ export class Polygon {
     catch(error){throw transportError(error,method,response)}
   }
   private async decode(method:string,response:Response){
-    const limited=method==='problem.tests'||method==='problem.viewTestGroup'
+    const limited=['problem.tests','problem.viewTestGroup','problem.files','problem.solutions','problem.checkerTests',
+      'problem.validatorTests','problem.materials','problem.extraValidators'].includes(method)
       ?await this.readBytes(response,32*1024**2,method):undefined
     let body
     try { body=(limited?JSON.parse(limited.toString('utf8')):await response.json()) as {status:string;result:unknown;comment?:string} }
@@ -184,6 +187,9 @@ export class Polygon {
       if(size>limit){await reader.cancel();throw Error('Превышен размер ответа Polygon: '+name)}
       chunks.push(Buffer.from(value))
     }
+    const length=response.headers.get('content-length')
+    if(length!==null&&!response.headers.has('content-encoding')&&size!==Number(length))
+      throw Error('Неполный ответ Polygon: '+name)
     return Buffer.concat(chunks)
   }
   async saveTestData(index:number,answer:boolean,path:string){
@@ -192,21 +198,38 @@ export class Polygon {
     const response=await this.request(method,{problemId:this.auth.id,testset:'tests',testIndex:String(index)})
     if(!response.ok||!response.body||response.headers.get('content-type')?.includes('json'))
       throw transportError(Error('Polygon не вернул '+(answer?'ответ':'вход')+' для теста № '+index+'. Набор не изменён.'),method,response)
+    await this.streamFile(method,response,path,'Файл теста')
+  }
+  async saveProgram(type:'resource'|'source'|'aux'|'solution',name:string,path:string,length:number){
+    const method=type==='solution'?'problem.viewSolution':'problem.viewFile'
+    const params:Params={problemId:this.auth.id,name}
+    if(type!=='solution') params.type=type
+    const response=await this.request(method,params)
+    try {
+      if(response.status!==200||!response.body) throw Error('Не удалось получить '+name+'.')
+      return await this.streamFile(method,response,path,name,length)
+    } catch(error){throw transportError(error,method,response)}
+  }
+  private async streamFile(method:string,response:Response,path:string,label:string,expected?:number){
     const fs=await import('node:fs/promises')
-    const reader=response.body.getReader()
+    const reader=response.body!.getReader()
     const file=await fs.open(path,'wx',0o600)
+    const hash=expected===undefined?undefined:createHash('sha256')
     let size=0
     try {
       for(;;){
         const {done,value}=await reader.read().catch(error=>{throw transportError(error,method,response)})
         if(done) break
         size+=value.length
-        if(size>512*1024**2) throw Error('Файл теста превышает 512 МиБ.')
+        if(size>512*1024**2) throw Error(label+' превышает 512 МиБ.')
+        if(expected!==undefined&&size>expected) throw Error('Неверный размер файла '+label+'.')
+        hash?.update(value)
         await file.writeFile(value)
       }
       const length=response.headers.get('content-length')
-      if(length!==null&&!response.headers.has('content-encoding')&&size!==Number(length))
-        throw Error('Файл теста получен не полностью.')
+      if(expected!==undefined&&size!==expected||length!==null&&!response.headers.has('content-encoding')&&size!==Number(length))
+        throw Error(label+' получен не полностью.')
+      return hash?.digest('hex')
     } finally {await reader.cancel().catch(()=>{});await file.close()}
   }
   async generationScript(){
@@ -270,7 +293,7 @@ export class Polygon {
       legend:'',input:'',output:'',notes:''}
     checkFields(data)
     return {id:item.id,name:item.name,owner:item.owner,revision:item.revision,modified:item.modified,
-      working:item.workingCopyRevision??null,access:item.accessType,data}
+      working:item.workingCopyRevision??null,access:item.accessType,data,info}
   }
   async read(ownerOnly=false,importing=false):Promise<Remote> {
     const before=await this.summary()
@@ -290,7 +313,7 @@ export class Polygon {
       (before.workingCopyRevision!==undefined&&before.workingCopyRevision!==after.workingCopyRevision))
       throw Error('Рабочая копия изменилась во время чтения. Сравните повторно.')
     return {id:after.id,owner:after.owner,name:after.name,access:after.accessType,
-      revision:after.revision,working:after.workingCopyRevision??null,modified:after.modified,data:fields(data),book:remoteBook(languages),
+      revision:after.revision,working:after.workingCopyRevision??null,modified:after.modified,info,data:fields(data),book:remoteBook(languages),
       printSections:{inputFile:info.inputFile||'stdin',outputFile:info.outputFile||'stdout',scoring:ru.scoring??'',interaction:ru.interaction??''}}
   }
 }

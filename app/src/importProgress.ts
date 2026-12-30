@@ -1,4 +1,4 @@
-export type Parts={statement:boolean;tests:boolean}
+export type Parts={statement:boolean;tests:boolean;programs?:boolean}
 export type Progress={stage:string;requests:number;elapsed:number;count?:number;total?:number;cancelable:boolean}
 
 export class ImportProgress {

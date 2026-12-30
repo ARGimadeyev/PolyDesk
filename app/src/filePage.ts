@@ -20,7 +20,7 @@ function showFilePage(data:FileReply,action:string){
   programList.replaceChildren()
   byId('programDetails').hidden=!view
   if(!view){
-    status.textContent='Здесь появятся исходники и зависимости. Добавьте файл с диска или импортируйте задачу из ZIP.'
+    status.textContent='Здесь появятся исходники и зависимости. Добавьте файл с диска или импортируйте материалы из Polygon или ZIP.'
     return
   }
   programStamp=view.stamp

@@ -9,7 +9,7 @@ import {DOMParser,XMLSerializer,type Element} from '@xmldom/xmldom'
 
 export type TestPlan={script?:string} & (
   | {staged?:false;path:string;files:Map<string,EntryInfo>;materials?:MaterialPlan;judging?:string;digests?:Map<string,string>}
-  | {staged:true;path:string;files:Map<string,string>;materials?:never;judging:string})
+  | {staged:true;path:string;files:Map<string,string>;materials?:MaterialPlan;judging:string})
 export const testFile=/^\d{1,12}(?:\.a)?$/
 export const testGuide=[
   '# Тесты задачи','',
@@ -218,12 +218,12 @@ export async function fillTests<T=void>(root:string,plan:TestPlan,finish?:()=>Pr
 }
 
 // Recheck the staged bytes while copying, before publishing a baseline for them.
-async function installStaged(source:string,target:string,expected:string,written:CreatedFiles){
+export async function installStaged(source:string,target:string,expected:string,written:CreatedFiles,length?:number){
   const input=await fs.open(source,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK)
   try {
-    const changed=()=>Error('Файл теста изменился во время импорта.')
+    const changed=()=>Error((length===undefined?'Файл теста':'Материал')+' изменился во время импорта.')
     const stat=await input.stat()
-    if(!stat.isFile()||stat.size>512*1024**2) throw changed()
+    if(!stat.isFile()||stat.size>512*1024**2||length!==undefined&&stat.size!==length) throw changed()
     const output=await fs.open(target,'wx',0o600)
     const initial=await output.stat({bigint:true})
     const hash=createHash('sha256')
@@ -235,7 +235,7 @@ async function installStaged(source:string,target:string,expected:string,written
         await output.writeFile(part)
       }
     } finally {await output.close();await written.track(target,initial)}
-    if(hash.digest('hex')!==expected) throw changed()
+    if(size!==stat.size||hash.digest('hex')!==expected) throw changed()
   } finally {await input.close()}
 }
 

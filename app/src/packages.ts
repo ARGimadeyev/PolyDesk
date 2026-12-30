@@ -38,9 +38,9 @@ export function readyPackage(items:Package[],problem:Summary) {
 const packageInput=/^tests\/(?:[^/]+\/)*\d+(?:\.in)?$/
 
 // The standalone ZIP may use other paths. An editable import must account for every input.
-export function checkImportTests(plan:TestPlan,count:number){
+export function checkImportTests(plan:TestPlan,count:number,paths:Iterable<string>=plan.materials?.entries.keys()??[]){
   // inspect() also counts nested inputs. These are carried separately, never exposed as editable rows.
-  const auxiliary=[...plan.materials?.entries.keys()??[]].filter(name=>packageInput.test(name))
+  const auxiliary=[...paths].filter(name=>packageInput.test(name))
   count-=auxiliary.length
   const files=[...plan.files.keys()]
   const ids=inputIds(files)

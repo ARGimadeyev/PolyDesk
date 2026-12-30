@@ -21,11 +21,12 @@ function navigationState(){
   for(const id of ['compareServer','receive','send']) field(id).disabled=unavailable||primary()!=='russian'
   const parts=localInfo?.parts
   const incomplete=!!parts&&(!parts.statement||!parts.tests)
-  byId('completeImport').hidden=!incomplete
-  const missing=incomplete&&(!byId('testPage').hidden&&!parts.tests||
+  byId('completeImport').hidden=!incomplete&&!localInfo?.programsMissing
+  const filesMissing=!byId('filePage').hidden&&!!localInfo?.programsMissing
+  const missing=filesMissing||incomplete&&(!byId('testPage').hidden&&!parts.tests||
     !byId('statementPage').hidden&&!(byId('samples').hidden?parts.statement:parts.tests))
   byId('missingPart').hidden=!missing
-  if(missing) byId('missingPart').querySelector('span')!.textContent=
+  if(missing) byId('missingPart').querySelector('span')!.textContent=filesMissing?'Программы и материалы не импортированы':
     !byId('testPage').hidden||!byId('samples').hidden?'Тесты и примеры не импортированы':'Условие не импортировано'
   field('completeImport').disabled=field('fillPart').disabled=unavailable
   field('stash').disabled=field('disk').disabled=unavailable

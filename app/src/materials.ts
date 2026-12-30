@@ -5,11 +5,18 @@ import {DOMParser,XMLSerializer} from '@xmldom/xmldom'
 import {CreatedFiles,readCheckedFile} from './createdFiles'
 import {extractFiles,type EntryInfo,type Target} from './zipEntries'
 import {imageName} from './resources'
-import {parseJudging,testFile,type TestPlan} from './testFiles'
+import {installStaged,parseJudging,testFile,type TestPlan} from './testFiles'
 
-export type MaterialFile={path:string;file:string}
-type Index={files:MaterialFile[];properties:Record<string,object>;images:string[]}
-export type MaterialPlan={index:Index;xml:string;entries:Map<string,EntryInfo>}
+export type MaterialFile={path:string;file:string;kind?:string;polygon?:object}
+type Index={
+  files:MaterialFile[]
+  properties:Record<string,object>
+  images:string[]
+  workingCopy?:{commands:{index:number;position:number;scriptLine:string}[];script:string;[key:string]:unknown}
+}
+export type MaterialPlan={index:Index;xml:string} & (
+  | {staged?:false;entries:Map<string,EntryInfo>;zip:string}
+  | {staged:true;entries:Map<string,{source:string;size:number;hash:string}>})
 export const sections=/^(?:problem\.xml|statements\/[a-z][a-z0-9_-]*\/problem-properties\.json|statement-sections\/[a-z][a-z0-9_-]*\/(?:(?:name|legend|input|output|notes|scoring|interaction|tutorial)\.tex|example\.\d+(?:\.a)?))$/
 export function resourceName(path:string){
   const name=/^(?:statement\/resources|(?:statements|statement-sections)\/(?:\.?resources|[a-z][a-z0-9_-]*))\/([^/]+)$/.exec(path)?.[1]
@@ -30,6 +37,11 @@ export const guide=[
   'В problem.xml сохранены назначения и типы файлов. Пути в XML относятся к ZIP, а не к этой папке.',
   'Вместо <judging/> при экспорте подставляется актуальный tests/judging.xml и лимиты задачи.',
   'properties — дополнительные поля по языкам, images — исходные пути изображений из statement/resources.',
+  'После импорта через API kind задаёт категорию файла, polygon хранит исходные поля Polygon.',
+  'workingCopy — необязательный снимок при импорте. Сохраняйте его при правках в IDE.',
+  'В нём script — текст сценария tests, commands — команды в порядке тестов. Не запускайте сценарий.',
+  'В commands поле index — исходный номер Polygon, position — позиция с 1 при импорте, scriptLine — команда.',
+  'После изменения набора используйте текущие cmd из tests/judging.xml.',
   'Не запускайте незнакомые программы. Не добавляйте ссылки и посторонние файлы в список экспорта.',''
 ].join('\n')
 export const limit=16*1024**2
@@ -126,7 +138,21 @@ export class MaterialConflicts extends Error {
     super('Выберите другие имена файлов: '+conflicts.slice(0,10).map(c=>c.path+' — '+c.reason).join('; '))
   }
 }
-export function materialIndex(entries:Map<string,EntryInfo>,properties:Index['properties'],images:string[],names=new Map<string,string>()):Index{
+export async function chooseMaterialIndex(entries:ReadonlyMap<string,unknown>,properties:Index['properties'],images:string[],
+  chooseName?:ChooseName,names=new Map<string,string>()){
+  for(;;){
+    try {return materialIndex(entries,properties,images,names)}
+    catch(error){
+      if(!(error instanceof MaterialConflicts)||!chooseName) throw error
+      for(const conflict of error.conflicts){
+        const file=await chooseName(conflict)
+        if(file===undefined) throw Error('Импорт отменён.')
+        names.set(conflict.path,file.includes('/')?file:inFolder(conflict.file,file))
+      }
+    }
+  }
+}
+export function materialIndex(entries:ReadonlyMap<string,unknown>,properties:Index['properties'],images:string[],names=new Map<string,string>()):Index{
   const used=new MaterialPaths(),conflicts:NameConflict[]=[]
   const files=Array.from(entries.keys(),path=>({path,file:names.get(path)??path}))
   // A suggested replacement cannot displace another entry's original path.
@@ -231,7 +257,8 @@ export async function readMaterials(root:string){
 
 export async function installMaterials(root:string,plan?:TestPlan,source?:string){
   const copy=source?await readMaterials(source):undefined
-  const material=copy??plan?.materials
+  const prepared=plan?.materials
+  const material=copy??prepared
   if(!material) return
   const {index,xml}=material
   validate(index)
@@ -262,10 +289,15 @@ export async function installMaterials(root:string,plan?:TestPlan,source?:string
         await materialFolder(join(source!,'polygon/materials'),file)
         await fs.copyFile(copy.paths.get(path)!,dest,fs.constants.COPYFILE_EXCL)
         await created.track(dest)
-      } else targets.set(path,{...plan!.materials!.entries.get(path)!,path:dest,
+      } else if(prepared?.staged){
+        const entry=prepared.entries.get(path)
+        if(!entry) throw invalid('Не получен файл '+path)
+        await materialFolder(files,file,dirs)
+        await installStaged(entry.source,dest,entry.hash,created,entry.size)
+      } else targets.set(path,{...prepared!.entries.get(path)!,path:dest,
         beforeOpen:async()=>{await materialFolder(files,file,dirs)}})
     }
-    if(!copy) await extractFiles(plan!.path,targets,created)
+    if(!copy&&prepared&&!prepared.staged) await extractFiles(prepared.zip,targets,created)
     return rollback
   } catch(e){await rollback();throw e}
 }

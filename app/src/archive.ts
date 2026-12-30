@@ -15,14 +15,14 @@ import {randomUUID} from 'node:crypto'
 import {pipeline} from 'node:stream/promises'
 import {primaryText,optional,validateBook,type Translation} from './book'
 import type {Project} from './project'
-import {addMaterial,exportManifest,inFolder,MaterialConflicts,materialIndex,type ChooseName,readMaterials,rendered,resourceName,sections} from './materials'
+import {addMaterial,exportManifest,chooseMaterialIndex,type ChooseName,readMaterials,rendered,resourceName,sections} from './materials'
 import type {EntryInfo} from './zipEntries'
 
 // Read the editable sections now. Stream remaining files only after the user accepts.
-export async function readArchive(path:string,chooseName?:ChooseName) {
-  return inspectArchive(path,new Map(),chooseName)
+export async function readArchive(path:string,chooseName?:ChooseName,includeMaterials=true) {
+  return inspectArchive(path,new Map(),chooseName,includeMaterials)
 }
-async function inspectArchive(path:string,names:Map<string,string>,chooseName?:ChooseName) {
+async function scanArchive(path:string,mode:'all'|'materials'|'withoutMaterials') {
   const zip=await openPromise(path,{strictFileNames:true,autoClose:false})
   const files=new Map<string,string>()
   const resources:Resources=new Map()
@@ -39,6 +39,8 @@ async function inspectArchive(path:string,names:Map<string,string>,chooseName?:C
     for await(const entry of zip.eachEntry()) {
       const name=entry.fileName
       if(name.endsWith('/')) continue
+      if(mode==='materials'&&name!=='problem.xml'&&
+        (sections.test(name)||rendered.test(name)||resourceName(name)||name.startsWith('tests/')&&testFile.test(name.slice(6)))) continue
       if(((entry.externalFileAttributes>>>16)&0xf000)===0xa000) throw Error('Ссылка в ZIP: '+name)
       if(name.startsWith('tests/')&&testFile.test(name.slice(6))){
         const file=name.slice(6)
@@ -69,6 +71,11 @@ async function inspectArchive(path:string,names:Map<string,string>,chooseName?:C
         skipped++
         if(!original||pdf||entry.uncompressedSize>16*1024**2) continue
       } else if(!sections.test(name)){
+        if(mode==='withoutMaterials'&&name!=='files/statements.ftl'){
+          // Count non-standard test paths for checkImportTests without reserving local names.
+          if(name.startsWith('tests/')) materials.set(name,{size:entry.uncompressedSize,crc:entry.crc32})
+          continue
+        }
         materialBytes+=entry.uncompressedSize
         if(materialBytes>4*1024**3) throw Error('Суммарный размер материалов превышает 4 ГиБ.')
         addMaterial(materials,name,{size:entry.uncompressedSize,crc:entry.crc32})
@@ -104,10 +111,33 @@ async function inspectArchive(path:string,names:Map<string,string>,chooseName?:C
   const judging=nodes[0]
   if(judging)
     tests.judging=new XMLSerializer().serializeToString(judging)
+  const revision=Number(root.getAttribute('revision'))||null
+  root.removeAttribute('revision')
+  const primaryName=root.getAttribute('polydesk-primary')
+  root.removeAttribute('polydesk-primary')
+  async function catalog(metadata:Record<string,object>,chooseName?:ChooseName,names?:Map<string,string>){
+    const placeholder=doc.createElement('judging')
+    if(judging) root!.replaceChild(placeholder,judging)
+    else root!.appendChild(placeholder)
+    const index=await chooseMaterialIndex(materials,metadata,[...images],chooseName,names)
+    return {index,xml:new XMLSerializer().serializeToString(root!),entries:materials,zip:path}
+  }
+  return {files,tests,judging,root,primaryName,materials,images,resources,revision,pdf,skipped,catalog}
+}
+
+export async function readPackageMaterials(path:string,revision:number,chooseName?:ChooseName){
+  const archive=await scanArchive(path,'materials')
+  if(archive.revision!==revision) throw Error('Ревизия архива не совпадает с задачей.')
+  return {materials:await archive.catalog({},chooseName),packages:templatePackages(archive.files.get('files/statements.ftl')??'')}
+}
+
+async function inspectArchive(path:string,names:Map<string,string>,chooseName?:ChooseName,includeMaterials=true) {
+  const {files,tests,judging,root,primaryName,materials,images,resources,revision,pdf,skipped,catalog}=
+    await scanArchive(path,includeMaterials?'all':'withoutMaterials')
   const sets=Array.from(judging?.getElementsByTagName('testset')??[])
   const suite=sets.find(x=>x.getAttribute('name')==='tests')??sets[0]
   const languages=[...new Set([...files.keys()].filter(k=>k.includes('/')&&!k.startsWith('files/')).map(k=>k.split('/')[1]))]
-  const primary=root.getAttribute('polydesk-primary')||(languages.includes('russian')?'russian':languages[0])
+  const primary=primaryName||(languages.includes('russian')?'russian':languages[0])
   if(!languages.includes(primary)) throw Error('В пакете не найден исходный текст условия.')
   const properties=(lang:string)=>JSON.parse(files.get('statements/'+lang+'/problem-properties.json')||'{}')
   const prop=properties(primary)
@@ -154,36 +184,16 @@ async function inspectArchive(path:string,names:Map<string,string>,chooseName?:C
   if(!Object.values(printSections).every(v=>typeof v==='string')) throw Error('Некорректные разделы PDF в архиве.')
   data.printSections=printSections
   checkFields(data)
-  const revision=Number(root.getAttribute('revision'))||null
   const metadata:Record<string,object>={}
   for(const lang of languages){
     const extra=lossless(files.get('statements/'+lang+'/problem-properties.json')??'{}')
     for(const key of ['name','legend','input','output','notes',...optional,'inputFile','outputFile','timeLimit','memoryLimit','sampleTests']) delete extra[key]
     if(Object.keys(extra).length) metadata[lang]=extra
   }
-  root.removeAttribute('revision')
-  root.removeAttribute('polydesk-primary')
-  if(materials.size||[...images].some(name=>!name.startsWith('statement/resources/'))||Object.keys(metadata).length||
-    root.attributes.length||Array.from(root.children).some(el=>el.tagName!=='judging')){
-    const placeholder=doc.createElement('judging')
-    if(judging) root.replaceChild(placeholder,judging)
-    else root.appendChild(placeholder)
-    for(;;){
-      try {
-        const index=materialIndex(materials,metadata,[...images],names)
-        tests.materials={index,xml:new XMLSerializer().serializeToString(root),entries:materials}
-        break
-      } catch(error){
-        if(!(error instanceof MaterialConflicts)||!chooseName) throw error
-        for(const conflict of error.conflicts){
-          const file=await chooseName(conflict)
-          if(file===undefined) throw Error('Импорт отменён.')
-          names.set(conflict.path,file.includes('/')?file:inFolder(conflict.file,file))
-        }
-      }
-    }
-  }
-  return {data,pdf,tests,resources,revision,skipped}
+  if(includeMaterials&&(materials.size||[...images].some(name=>!name.startsWith('statement/resources/'))||Object.keys(metadata).length||
+    root.attributes.length||Array.from(root.children).some(el=>el.tagName!=='judging')))
+    tests.materials=await catalog(metadata,chooseName,names)
+  return {data,pdf,tests,resources,revision,skipped,materialPaths:materials.keys()}
 }
 
 // yazl opens paths lazily. Verify the descriptor, not just the earlier directory listing.

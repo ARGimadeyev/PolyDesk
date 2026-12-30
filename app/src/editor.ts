@@ -166,17 +166,17 @@ function showPanel(title:string,buttons:string[],auth=false) {
 function importOptions(){
   if(byId('auth').hidden||byId('importHint').hidden) return
   const complete=accessMode==='complete'
-  const statement=field('importStatement'),tests=field('importTests')
+  const statement=field('importStatement'),tests=field('importTests'),programs=field('importPrograms')
   field('problemId').readOnly=complete
-  statement.disabled=pending||complete&&!!localInfo?.parts?.statement
-  tests.disabled=pending||complete&&!!localInfo?.parts?.tests
-  field('download').disabled=pending||complete&&!statement.checked&&!tests.checked
-  byId('importDescription').textContent=complete?'Уже загруженные части останутся без изменений.':
-    'ID, название и лимиты загружаются всегда. '+(statement.checked&&tests.checked?
-      'При наличии актуального ZIP загрузятся и материалы пакета.':tests.checked?
-      'Из актуального ZIP сохранятся только тесты и примеры.':'Без скачивания ZIP.')
+  statement.disabled=pending||complete&&localInfo?.parts?.statement!==false
+  tests.disabled=pending||complete&&localInfo?.parts?.tests!==false
+  programs.disabled=pending||complete&&!localInfo?.programsMissing
+  field('download').disabled=pending||complete&&!statement.checked&&!tests.checked&&!programs.checked
+  byId('importDescription').textContent=(complete?'Уже загруженные части останутся без изменений. ':
+    'ID, название и лимиты загружаются всегда. ')+(programs.checked||tests.checked?
+    'Актуальный ZIP может остаться в кеше. В папку сохранятся выбранные части.':'Без скачивания ZIP.')
 }
-field('importStatement').onchange=field('importTests').onchange=importOptions
+field('importStatement').onchange=field('importTests').onchange=field('importPrograms').onchange=importOptions
 byId('cancelImport').onclick=()=>{
   field('cancelImport').disabled=true
   window.desk.cancelImport()
@@ -205,8 +205,9 @@ function cloud(access:Extract<Reply,{kind:'access'}>,keepSelection:boolean) {
   const settings=accessMode==='settings',complete=accessMode==='complete',importing=accessMode==='import'||complete
   field('problemId').readOnly=complete
   if(importing&&!keepSelection){
-    field('importStatement').checked=!complete||!localInfo?.parts?.statement
-    field('importTests').checked=!complete||!localInfo?.parts?.tests
+    field('importStatement').checked=!complete||localInfo?.parts?.statement===false
+    field('importPrograms').checked=false
+    field('importTests').checked=!complete||localInfo?.parts?.tests===false
     byId('download').textContent=complete?'Доимпортировать':'Импорт по ID'
   }
   showPanel(settings?'Polygon API':complete?'Доимпортировать из Polygon':importing?'Импорт из Polygon':comparisonTitle(),
@@ -298,7 +299,7 @@ function request(action:string,version?:string):RequestData {
   const selected=action==='reviewPush'?Array.from(details.querySelectorAll<HTMLInputElement>('#mine input:checked'),
     el=>el.value as keyof EditorFields):undefined
   const translated=action==='reviewPush'?Array.from(details.querySelectorAll<HTMLInputElement>('#languageMine input:checked'),el=>el.value):undefined
-  const parts=action==='download'?{statement:field('importStatement').checked,tests:field('importTests').checked}:undefined
+  const parts=action==='download'?{statement:field('importStatement').checked,tests:field('importTests').checked,programs:field('importPrograms').checked}:undefined
   return {draft:draft(),version,choices,selected,translated,auth,parts}
 }
 async function run(action:string,version?:string,pages?:RequestData['pages']) {

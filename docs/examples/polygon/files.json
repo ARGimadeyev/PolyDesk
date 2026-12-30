@@ -1,8 +1,18 @@
 {
   "files": [
-    {"path": "solutions/main.cpp", "file": "solutions/main.cpp"},
+    {
+      "path": "solutions/main.cpp",
+      "file": "solutions/main.cpp",
+      "kind": "solution",
+      "polygon": {"name": "main.cpp", "length": 112, "sourceType": "cpp.g++17", "tag": "MA"}
+    },
     {"path": "files/answer.txt", "file": "000001-answer.txt"}
   ],
   "properties": {"russian": {"custom": "сохранить"}},
-  "images": []
+  "images": [],
+  "workingCopy": {
+    "script": "",
+    "commands": [],
+    "unavailable": []
+  }
 }
