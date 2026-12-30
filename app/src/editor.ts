@@ -8,6 +8,8 @@ interface Window {
   desk:{
     run(action:string,request:RequestData):Promise<Reply|{kind:'error';error:string}|undefined>
     preview(data:EditorProblem):Promise<string|undefined>
+    cancelImport():void
+    onImportProgress(listener:(value:import('./importProgress').Progress)=>void):void
     onArchiveName(choose:import('./materials').ChooseName):void
     status():Promise<LocalStatus|{error:string}>
     theme(value?:string):Promise<Theme>
@@ -69,6 +71,7 @@ function update() {
   if(testsDirty) for(const id of ['tasks','cloud','new','sample','drafts','history','disk','polygon']) field(id).disabled=true
   else if(!pending) for(const id of ['tasks','cloud','new','sample','drafts']) field(id).disabled=false
   navigationState()
+  importOptions()
   byId('length').textContent='Символов: '+textArea.value.length.toLocaleString('ru')
   document.title=(changed?'• ':'')+(d.title||'Новая задача')+' — PolyDesk'
 }
@@ -103,12 +106,13 @@ function add<K extends keyof HTMLElementTagNameMap>(parent:HTMLElement,tag:K,tex
   parent.append(element)
   return element
 }
-function notice(text:string) {
+function notice(text:string,info=false) {
   if(panel.open) {
     byId('problemError').textContent=text
     if(text) byId('problemError').scrollIntoView({block:'nearest'})
   }
   else {
+    message.dataset.kind=info?'info':'error'
     message.querySelector('span')!.textContent=text
     message.hidden=!text
   }
@@ -159,16 +163,58 @@ function showPanel(title:string,buttons:string[],auth=false) {
   if(!panel.open) panel.showModal()
   else byId('dismiss').focus()
 }
-function cloud(access:Extract<Reply,{kind:'access'}>) {
-  const settings=accessMode==='settings',importing=accessMode==='import'
-  showPanel(settings?'Polygon API':importing?'Импорт из Polygon':comparisonTitle(),
-    settings?[]:importing?['package','download']:['polygon'],true)
+function importOptions(){
+  if(byId('auth').hidden||byId('importHint').hidden) return
+  const complete=accessMode==='complete'
+  const statement=field('importStatement'),tests=field('importTests')
+  field('problemId').readOnly=complete
+  statement.disabled=pending||complete&&!!localInfo?.parts?.statement
+  tests.disabled=pending||complete&&!!localInfo?.parts?.tests
+  field('download').disabled=pending||complete&&!statement.checked&&!tests.checked
+  byId('importDescription').textContent=complete?'Уже загруженные части останутся без изменений.':
+    'ID, название и лимиты загружаются всегда. '+(statement.checked&&tests.checked?
+      'При наличии актуального ZIP загрузятся и материалы пакета.':'Без скачивания ZIP.')
+}
+field('importStatement').onchange=field('importTests').onchange=importOptions
+byId('cancelImport').onclick=()=>{
+  field('cancelImport').disabled=true
+  window.desk.cancelImport()
+}
+window.desk.onImportProgress(({stage,requests,elapsed,count,total,cancelable})=>{
+  if(!pending) return
+  field('cancelImport').hidden=!cancelable
+  byId('importProgress').textContent=stage+(count===undefined?'':' · Тесты: '+count+' из '+total)+
+    ' · API: '+requests+' · '+(elapsed/1000).toFixed(1)+' с'
+})
+byId('compareImport').onclick=()=>{accessMode='compare';void run('polygon')}
+
+function showCredentials(edit:boolean){
+  for(const row of document.querySelectorAll<HTMLElement>('#auth .credentials')) row.hidden=!edit
+  field('key').value=field('secret').value=''
+  byId('keyState').hidden=edit
+  byId('changeKey').textContent=edit?'Отменить смену':'Сменить ключ'
+}
+byId('changeKey').onclick=()=>{
+  const edit=byId('remember').hidden
+  showCredentials(edit)
+  if(edit) field('key').focus()
+}
+
+function cloud(access:Extract<Reply,{kind:'access'}>,keepSelection:boolean) {
+  const settings=accessMode==='settings',complete=accessMode==='complete',importing=accessMode==='import'||complete
+  field('problemId').readOnly=complete
+  if(importing&&!keepSelection){
+    field('importStatement').checked=!complete||!localInfo?.parts?.statement
+    field('importTests').checked=!complete||!localInfo?.parts?.tests
+    byId('download').textContent=complete?'Доимпортировать':'Импорт по ID'
+  }
+  showPanel(settings?'Polygon API':complete?'Доимпортировать из Polygon':importing?'Импорт из Polygon':comparisonTitle(),
+    settings?[]:complete?['download']:importing?['package','download']:['polygon'],true)
   for(const row of document.querySelectorAll<HTMLElement>('#auth .target')) row.hidden=settings
   byId('importHint').hidden=!importing
   byId('syncHint').hidden=settings||importing
-  field('key').value=field('secret').value=''
-  field('key').placeholder=field('secret').placeholder=access.available?
-    'В памяти приложения':''
+  byId('changeKey').hidden=!access.available
+  showCredentials(!access.available)
   byId('forget').hidden=!access.available&&!access.stored
   if(access.message) add(details,'p',access.message)
 
@@ -251,7 +297,8 @@ function request(action:string,version?:string):RequestData {
   const selected=action==='reviewPush'?Array.from(details.querySelectorAll<HTMLInputElement>('#mine input:checked'),
     el=>el.value as keyof EditorFields):undefined
   const translated=action==='reviewPush'?Array.from(details.querySelectorAll<HTMLInputElement>('#languageMine input:checked'),el=>el.value):undefined
-  return {draft:draft(),version,choices,selected,translated,auth}
+  const parts=action==='download'?{statement:field('importStatement').checked,tests:field('importTests').checked}:undefined
+  return {draft:draft(),version,choices,selected,translated,auth,parts}
 }
 async function run(action:string,version?:string,pages?:RequestData['pages']) {
   if(pending) return
@@ -298,6 +345,13 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     if(action==='tests'&&version==='refresh') args.currentTest=testData?.id
     if(unnamedDraft) args.draft.title='Новая задача'
     if(action==='mapTests'||action==='compareTests'||action==='pullTests'||action==='updateTests'||action==='reviewTest'||action==='pushTest'||action==='transfer'||action==='polygon'||action==='download'||action==='push'||action==='pushCommit'||action==='commit'||action==='package') notice('Связь с Polygon…')
+    if(action==='download'){
+      byId('compareImport').hidden=true
+      byId('importActivity').hidden=false
+      byId('importProgress').textContent='Подключение…'
+      field('cancelImport').hidden=field('cancelImport').disabled=false
+      field('cancelImport').focus()
+    }
     const reply=await window.desk.run(action,args)
     notice('')
     if(!reply){
@@ -313,7 +367,7 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     if(reply.kind==='access'){
       if(action==='cloud'||action==='transfer') field('problemId').value=version==='another'?'':reply.id??''
       if(action==='forget') field('pin').value=''
-      cloud(reply)
+      cloud(reply,action==='remember'||action==='forget')
       return
     }
     if(reply.kind==='testMapping'){showTestMapping(reply);return}
@@ -325,7 +379,7 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     if(reply.kind==='existing'||reply.kind==='committed'||reply.kind==='testSent'){
       if(reply.kind!=='existing') serverMessage='Проверено в Polygon'
       panel.close()
-      notice(reply.message)
+      notice(reply.message,action==='download')
       if('restoredExamples' in reply&&reply.restoredExamples){
         base={...base,examples:reply.restoredExamples}
         resetExamples(base)
@@ -350,7 +404,8 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     if(reply.kind==='exported'){notice('Архив сохранён в '+reply.path);return}
     if(reply.kind==='archive'){
       add(details,'p','ZIP r'+reply.revision+' сохранён. Файлов тестов — '+reply.count+'.')
-      byId('forget').hidden=false
+      byId('forget').hidden=byId('changeKey').hidden=false
+      showCredentials(false)
       return
     }
     if(reply.kind==='tasks'){library(reply);return}
@@ -408,11 +463,13 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
     if(keepExamples) showExamples(true)
     if(keepFiles) queueMicrotask(()=>void refreshFiles())
     if(keepTests) queueMicrotask(()=>void run('tests','refresh'))
-    notice(reply.warning)
+    notice(reply.warning,action==='download')
   } catch(e) {
     const reason=e instanceof Error?e.message:'Не удалось выполнить операцию.'
     if(['polygon','transfer','push','pushCommit','commit','compareTests','pullTests','updateTests','pushTest'].includes(action))
       serverMessage='Ошибка обмена с Polygon'
+    if(action==='download'&&reason.includes('Разные ревизии')&&localInfo?.id===field('problemId').value.trim())
+      byId('compareImport').hidden=false
     if(writable) {
       autoFailed=true
       saveFailure=reason
@@ -422,6 +479,7 @@ async function run(action:string,version?:string,pages?:RequestData['pages']) {
       notice(reason)
     }
   } finally {
+    if(action==='download') byId('importActivity').hidden=true
     pending=false
     controls.forEach(el=>el.removeAttribute('disabled'))
     if(!byId('reviewUpdates').hidden) updateSelectionCount()
@@ -459,7 +517,11 @@ byId('returnToComparison').onclick=()=>run('polygon')
 byId('updateTests').onclick=()=>run('updateTests')
 byId('pullTests').onclick=()=>run('pullTests')
 byId('pushTest').onclick=()=>run('pushTest')
-panel.oncancel=e=>{if(pending)e.preventDefault()}
+panel.oncancel=e=>{
+  if(!pending) return
+  e.preventDefault()
+  if(!byId('importActivity').hidden&&!byId('cancelImport').hidden) byId('cancelImport').click()
+}
 panel.onclose=()=>{
   byId('reviewUpdates').onclick=byId('backToUpdates').onclick=null
   field('key').value=field('secret').value=field('pin').value=''

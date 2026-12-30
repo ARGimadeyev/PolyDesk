@@ -89,6 +89,8 @@ function metadata(draft: LocalDraft, source?: Project) {
   const format=book?{formatVersion:2,language:book.primary==='russian'?'ru':book.primary,layout:layout(book)}:{}
   if(!source) return json({formatVersion:1,language:'ru',...format,...limits(draft),examples:draft.examples??[],printSections:draft.printSections})
   const info=previous(source)
+  // Updating samples must not rebuild a teacher's unchanged language layout.
+  if(book&&JSON.stringify(format.layout)===JSON.stringify(layout(source.data.book))) format.layout=info.layout
   if (draft.examples) {
     info.examples=draft.examples.map(({input,output},i)=>{
       const row=draft.exampleSources?draft.exampleSources[i]:i
@@ -108,7 +110,7 @@ function filesFor(data:Problem,source?:Project) {
   return files
 }
 
-export async function createProject(root:string,draft:LocalDraft,source?:Project,tests?:TestPlan,resources?:Resources){
+export async function createProject(root:string,draft:LocalDraft,source?:Project,tests?:TestPlan,resources?:Resources,finishImport?:(root:string)=>Promise<void>){
   if(source?.readonly) throw Error('Новая версия формата доступна только для чтения.')
   checkDraft(draft)
   const data:Problem={input:'',output:'',notes:'',examples:[],...source?.data,...draft}
@@ -122,34 +124,30 @@ export async function createProject(root:string,draft:LocalDraft,source?:Project
   await checkFolder(root)
   if((await fs.readdir(root)).length) throw Error('Выберите пустую папку. Существующие файлы останутся на месте.')
   const created:string[]=[]
+  const written=new CreatedFiles()
+  let undoImages,undoMaterials,undoTests
   try {
     const dirs=new Set(['statement',...[...files.keys()].filter(k=>k!==meta).map(k=>dirname(k))])
     for(const dir of dirs){
       await fs.mkdir(join(root,dir))
       created.unshift(dir)
     }
-    for(const [name,value] of files) {
-      const file=await fs.open(join(root,name),'wx')
-      created.unshift(name)
-      try {await file.writeFile(value)} finally {await file.close()}
-    }
+    for(const [name,value] of files) await written.write(join(root,name),value)
     const images=resources??(source?await readResources(source.root):undefined)
-    if(images?.size){
-      created.unshift('statement/resources')
-      await saveResources(root,images)
-      for(const name of images.keys()) created.unshift('statement/resources/'+name)
-    }
-    const rollback=await installMaterials(root,tests,source?.root)
-    try {await installTests(root,tests,source?.root)}
-    catch(e){await rollback?.();throw e}
+    if(images?.size) undoImages=await saveResources(root,images)
+    undoMaterials=await installMaterials(root,tests,source?.root)
+    undoTests=await installTests(root,tests,source?.root)
+    const project=await openProject(root)
+    await finishImport?.(root)
+    return project
   } catch(e) {
-    for(const name of created) {
-      const path=join(root,name)
-      await (name.includes('.')?fs.unlink(path):fs.rmdir(path)).catch(()=>{})
-    }
+    await undoTests?.()
+    await undoMaterials?.()
+    await undoImages?.()
+    await written.rollback()
+    for(const name of created) await fs.rmdir(join(root,name)).catch(()=>{})
     throw e
   }
-  return openProject(root)
 }
 
 function checkSize(values: string[]) {
@@ -158,7 +156,7 @@ function checkSize(values: string[]) {
 }
 
 // Stage all writes first. Keep the originals next to their files until every rename succeeds.
-async function replaceFiles(p: Project, changes: Map<string,string>) {
+async function replaceFiles(p: Project, changes: Map<string,string>,finish?:()=>Promise<void>) {
   const tag = '.polydesk-' + randomUUID()
   const files = Array.from(changes, ([name, text]) => {
     const path = join(p.root, name)
@@ -191,6 +189,7 @@ async function replaceFiles(p: Project, changes: Map<string,string>) {
       await fs.rename(f.temp, f.path)
       replaced.push(f)
     }
+    await finish?.()
   } catch (error) {
     const failed: string[] = []
     for (const f of replaced.reverse()) {
@@ -239,7 +238,8 @@ export async function saveJudging(p:Project,original:string|undefined,text:strin
   }
 }
 
-export async function saveProject(p:Project,d:LocalDraft):Promise<Project> {
+// The profile update is the final step of an import, while file backups still exist.
+export async function saveProject(p:Project,d:LocalDraft,finishImport?:()=>Promise<void>):Promise<Project> {
   if(p.readonly) throw Error('Новая версия формата доступна только для чтения.')
   const data={...p.data,...limits(d)}
   if(d.book) data.book=d.book
@@ -248,9 +248,13 @@ export async function saveProject(p:Project,d:LocalDraft):Promise<Project> {
   const next=filesFor(data,p)
   const edits=new Map<string,string>()
   for(const [name,value] of next) if(p.original.get(name)!==value) edits.set(name,value)
-  if(examplesChanged(d,p)||json(limits(d))!==json(limits(p.data))||
+  if(finishImport||examplesChanged(d,p)||json(limits(d))!==json(limits(p.data))||
     JSON.stringify(layout(data.book))!==JSON.stringify(layout(p.data.book))) {
-    const raw=metadata({...d,book:data.book},p)
+    let raw=metadata({...d,book:data.book},p)
+    if(finishImport&&d.printSections&&!p.data.printSections){
+      data.printSections=d.printSections
+      raw=json({...lossless(raw),printSections:data.printSections})
+    }
     data.examples=parseMeta(raw).examples
     edits.set(meta,raw)
   }
@@ -277,7 +281,7 @@ export async function saveProject(p:Project,d:LocalDraft):Promise<Project> {
       await fs.rename(join(p.root,name),backup)
       moved.set(name,backup)
     }
-    await replaceFiles(p,new Map([...edits].filter(([name])=>p.original.has(name))))
+    await replaceFiles(p,new Map([...edits].filter(([name])=>p.original.has(name))),finishImport)
   } catch(e) {
     const failed:string[]=[]
     for(const [name,backup] of moved) {

@@ -142,7 +142,7 @@ test('без основного решения импортирует входы
   const {warning,data}=await download()
   assert.match(warning,/без ответов/i)
   assert.equal(data.examples[0].output,'three')
-  assert.deepEqual((await fs.readdir(join(root,'tests'))).sort(),['01','02','README.md','judging.xml'])
+  assert.deepEqual((await fs.readdir(join(root,'tests'))).sort(),['01','02','README.md','generation.txt','judging.xml'])
   assert.ok(!(await fs.readdir(root)).some(name=>name.endsWith('.zip')))
   const request={draft:data,auth:{id:'5'}}
   await workspace.handle('polygon',request)
@@ -151,15 +151,13 @@ test('без основного решения импортирует входы
   assert.deepEqual(report.mine,[])
 })
 
-test('сбой ответа, пустой набор и изменение рабочей копии во время импорта не оставляют проект',async t=>{
+test('сбой ответа и изменение рабочей копии во время импорта не оставляют проект',async t=>{
   const {api,folder,rows,download}=await workingCopy(t)
   const save=api.saveTestData
   api.saveTestData=async()=>{throw Error('Сбой сети')}
   await assert.rejects(download(),/Сбой сети/)
   api.saveTestData=async(...args)=>{await save(...args);rows[0].description='changed'}
   await assert.rejects(download(),/изменился/)
-  rows.length=0
-  await assert.rejects(download(),/нет тестов/i)
   assert.deepEqual(await fs.readdir(folder),[])
 })
 
@@ -2233,4 +2231,201 @@ test('PD-11 · при скрытии не возвращается устаре�
   again.sheet.rows[0].sample=true
   await run('saveTests',{sheet:again.sheet})
   assert.equal(workspace.project.data.examples[0].output,'new')
+})
+
+async function selective(t){
+  const f=await workingCopy(t)
+  const {workspace,api,remote}=f
+  const auth={id:'5',key:'fake',secret:'fake'}
+  api.packageInfo=()=>assert.fail('частичный импорт обратился к пакетам')
+  api.metadata=async()=>({...structuredClone(remote),book:undefined,data:{...remote.data,title:remote.name,legend:'',input:'',output:'',notes:''}})
+  const get=(statement,tests,w=workspace)=>w.handle('download',{auth,parts:{statement,tests},draft:w.project?.data})
+  return {...f,get,auth}
+}
+
+test('выборочный импорт условия и доимпорт тестов после перезапуска сохраняют местные правки и примеры',async t=>{
+  const {api,workspace,get,root,auth,remote}=await selective(t)
+  const call=api.call
+  api.call=()=>assert.fail('запрос тестов при импорте условия')
+  remote.book.translations.english={title:'Task',legend:'Text',input:'',output:'',notes:''}
+  const first=await get(true,false)
+  assert.equal(first.data.book.translations.english.legend,'Text')
+  assert.deepEqual(first.data.examples,[])
+  assert.equal((await workspace.status()).tests,undefined)
+  const request={draft:first.data,auth}
+  const comparison=await workspace.handle('polygon',request)
+  assert.equal(comparison.actions.compareTests,false)
+  assert.equal(comparison.actions.addTest,false)
+  await assert.rejects(workspace.handle('reviewTest',request),/не импортирован/)
+  await workspace.handle('save',{draft:{...first.data,legend:'Моё'}})
+  const w=new Workspace({},()=>true)
+  w.connect=workspace.connect
+  await w.handle('task',{version:(await w.library.list()).tasks[0].token})
+  assert.deepEqual((await w.status()).parts,{statement:true,tests:false})
+  api.call=call
+  api.read=()=>assert.fail('повторное чтение условия')
+  const result=await get(true,true,w)
+  assert.equal(w.project.root,root)
+  assert.equal(result.data.legend,'Моё')
+  assert.equal(result.data.examples[0].interactionLog,'log')
+  assert.equal((await w.status()).statement,true)
+  assert.equal((await w.status()).tests.count,0)
+  assert.equal(await fs.readFile(join(root,'tests/generation.txt'),'utf8'),'gen 7 > 3')
+  assert.equal((await get(false,true,w)).kind,'existing')
+})
+
+test('выборочный импорт тестов исключает условие из сравнения и сохраняет IDE, лимиты и примеры при дополнении',async t=>{
+  const {workspace,get,api,root,auth}=await selective(t)
+  const read=api.read
+  api.read=()=>assert.fail('запрос текстов без условия')
+  const {data}=await get(false,true)
+  assert.equal(data.title,'sum')
+  assert.equal(data.legend,'')
+  assert.equal(data.examples[0].output,'three')
+  const request={draft:data,auth}
+  const c=await workspace.handle('polygon',request)
+  assert.equal(c.sync.push||c.sync.pull,false)
+  assert.deepEqual(c.origins,{mine:[],theirs:[]})
+  assert.equal(c.actions.compareTests,true)
+  await assert.rejects(workspace.handle('reviewPush',request),/не импортирован/)
+  assert.deepEqual((await workspace.handle('compareTests',request)).mine,[])
+  await workspace.handle('save',{draft:{...data,title:'Моя',timeLimitMs:3000}})
+  await fs.writeFile(join(root,'tests/02'),'IDE')
+  api.read=read
+  api.call=()=>assert.fail('повторная загрузка тестов')
+  const next=await get(true,false)
+  assert.equal(next.data.title,'Моя')
+  assert.equal(next.data.timeLimitMs,3000)
+  assert.equal(next.data.legend,'Текст')
+  assert.deepEqual(next.data.examples,data.examples)
+  assert.equal(await fs.readFile(join(root,'tests/02'),'utf8'),'IDE')
+  assert.ok((await workspace.status()).tests.count)
+})
+
+test('выборочный импорт отличает пустой набор от пропущенного, даже после повтора',async t=>{
+  const {workspace,get,rows,api}=await selective(t)
+  rows.length=0
+  await get(false,true)
+  assert.equal((await workspace.status()).tests.count,0)
+  api.call=()=>assert.fail('повтор пустого набора')
+  assert.equal((await get(false,true)).kind,'existing')
+  assert.equal((await get(true,true)).data.title,'Пример')
+  assert.equal((await workspace.status()).statement,false)
+})
+
+test('выборочный импорт проверяет ревизию, отмену, сеть и конфликт с IDE до публикации',async t=>{
+  const {workspace,get,remote,api,root}=await selective(t)
+  await get(true,false)
+  remote.revision=remote.working=1
+  await assert.rejects(get(false,true),/ревизи.*сравн/i)
+  remote.revision=remote.working=0
+  const save=api.saveTestData
+  api.saveTestData=async(...args)=>{await save(...args);workspace.cancelImport()}
+  await assert.rejects(get(false,true),/отмен/)
+  api.saveTestData=async(...args)=>{await save(...args);if(args[0]===3)throw Error('Сеть')}
+  await assert.rejects(get(false,true),/Сеть/)
+  await assert.rejects(fs.stat(join(root,'tests')),{code:'ENOENT'})
+  assert.equal((await workspace.status()).parts.tests,false)
+  api.saveTestData=save
+  await fs.mkdir(join(root,'tests'))
+  await fs.writeFile(join(root,'tests/01'),'из IDE')
+  await assert.rejects(get(false,true),/локальн/)
+  assert.equal(await fs.readFile(join(root,'tests/01'),'utf8'),'из IDE')
+})
+
+test('выборочный импорт не заменяет текст из IDE и локальные примеры',async t=>{
+  const {workspace,get,root}=await selective(t)
+  const {data}=await get(false,false)
+  await workspace.handle('save',{draft:{...data,examples:[{input:'a',output:'b'}],legend:'из IDE'}})
+  await assert.rejects(get(false,true),/пример/i)
+  await assert.rejects(get(true,false),/услови/i)
+  assert.equal(await fs.readFile(join(root,'statement/ru/legend.tex'),'utf8'),'из IDE')
+})
+
+test('выборочный импорт откатывает файлы при отказе записи привязки и допускает повтор',async t=>{
+  const {workspace,get,root,folder}=await selective(t)
+  const bind=workspace.store.bind.bind(workspace.store)
+  workspace.store.bind=async()=>{throw Error('Сбой профиля')}
+  await assert.rejects(get(false,true),/Сбой профиля/)
+  assert.deepEqual(await fs.readdir(folder),[])
+  workspace.store.bind=bind
+  await get(true,false)
+  const meta=await fs.readFile(join(root,'problem.json'))
+  workspace.store.bind=async()=>{throw Error('Сбой профиля')}
+  await assert.rejects(get(false,true),/Сбой профиля/)
+  assert.deepEqual(await fs.readFile(join(root,'problem.json')),meta)
+  await assert.rejects(fs.stat(join(root,'tests')),{code:'ENOENT'})
+  assert.equal((await workspace.status()).parts.tests,false)
+  workspace.store.bind=bind
+  await get(false,true)
+  assert.equal((await workspace.status()).tests.count,0)
+})
+
+test('выборочный импорт получает только нужные картинки, не затирает чужой ресурс и сверяет изменённую ревизию через Pull',async t=>{
+  const {workspace,get,api,remote,root,auth}=await selective(t)
+  remote.data.legend='\\includegraphics{graph.png}'
+  const png=Buffer.from('89504e470d0a1a0a0000000d494844520000000100000001','hex')
+  api.imageNames=()=>assert.fail('список лишних ресурсов')
+  api.image=async name=>{assert.equal(name,'graph.png');return png}
+  const {data}=await get(false,true)
+  remote.revision=remote.working=1
+  await assert.rejects(get(true,false),/ревизи/)
+  const req={auth,draft:data}
+  await workspace.handle('polygon',req)
+  assert.ok((await workspace.handle('compareTests',req)).canPull)
+  await workspace.handle('pullTests',req)
+  const fresh=await workspace.handle('polygon',req)
+  assert.equal(fresh.sync.baseRevision,1)
+  assert.equal(fresh.actions.addTest,true)
+  await assert.rejects(workspace.handle('reviewTest',req),/последовательные номера/)
+  const dir=join(root,'statement/resources')
+  await fs.mkdir(dir)
+  await fs.writeFile(join(dir,'graph.png'),'из IDE')
+  await assert.rejects(get(true,false),/изображени|PNG/i)
+  assert.equal(await fs.readFile(join(dir,'graph.png'),'utf8'),'из IDE')
+  await fs.unlink(join(dir,'graph.png'))
+  await get(true,false)
+  assert.deepEqual(await fs.readFile(join(dir,'graph.png')),png)
+  assert.equal((await workspace.status()).testsRevision,1)
+  assert.equal((await workspace.status()).statementRevision,1)
+})
+
+test('выборочный импорт без ZIP в прежнюю папку с одним условием',async t=>{
+  const {workspace,remote,root,get}=await selective(t)
+  await createProject(root,remote.data)
+  await workspace.store.bind(root,'key/5',remote.data,0)
+  await workspace.library.track(root,'Пример','5')
+  const result=await get(false,true)
+  assert.equal(result.data.legend,'Текст')
+  assert.equal(result.data.examples[0].output,'three')
+})
+
+test('доимпорт оставляет расширения метаданных IDE в layout и printSections без округления',async t=>{
+  const {workspace,get,root,remote}=await selective(t)
+  remote.printSections={inputFile:'stdin',outputFile:'stdout',scoring:'',interaction:''}
+  await get(true,false)
+  const file=join(root,'problem.json')
+  const meta=JSON.parse(await fs.readFile(file))
+  meta.layout.teacher='keep'
+  meta.printSections.extension='large'
+  await fs.writeFile(file,JSON.stringify(meta).replace('"large"','9007199254740993'))
+  await workspace.handle('refresh',{})
+  await get(false,true)
+  const text=await fs.readFile(file,'utf8')
+  assert.equal(JSON.parse(text).layout.teacher,'keep')
+  assert.match(text,/9007199254740993/)
+})
+
+test('повтор доимпорта в прежнюю папку после сбоя привязки не видит ложного снимка тестов',async t=>{
+  const {workspace,get,root,remote}=await selective(t)
+  await createProject(root,remote.data)
+  await workspace.store.bind(root,'key/5',remote.data,0)
+  await workspace.library.track(root,'Пример','5')
+  const bind=workspace.store.bind.bind(workspace.store)
+  workspace.store.bind=async()=>{throw Error('Сбой профиля')}
+  await assert.rejects(get(false,true),/Сбой профиля/)
+  assert.equal(await workspace.store.testBase(root),undefined)
+  workspace.store.bind=bind
+  await get(false,true)
+  assert.equal((await workspace.status()).tests.count,0)
 })

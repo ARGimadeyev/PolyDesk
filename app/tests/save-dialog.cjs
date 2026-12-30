@@ -7,7 +7,7 @@ async function test() {
   const elements = new Map()
   function element(id) {
     if (!elements.has(id)) elements.set(id, {
-      value: '', valueAsNumber: 1, hidden: true, open: false, textContent: '',
+      dataset:{},value: '', valueAsNumber: 1, hidden: true, open: false, textContent: '',
       classList:{toggle(){},contains(){return false}},querySelector: element, replaceChildren() {}, focus() {}, setAttribute() {},
       showModal() { this.open = true }, close() { this.open = false },
     })
@@ -18,7 +18,7 @@ async function test() {
     document: {
       querySelector:()=>null,getElementById: element, querySelectorAll: () => [], addEventListener() {},
     },
-    window: {addEventListener(){},setTimeout() {}, desk: {async theme(){return 'system'},dirty() {}, async run(action, args) { request = args; return reply }}},
+    window: {addEventListener(){},setTimeout() {}, desk: {onImportProgress(){},async theme(){return 'system'},dirty() {}, async run(action, args) { request = args; return reply }}},
     clearTimeout() {}, HTMLInputElement: class {}, HTMLTextAreaElement: class {},
   })
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../dist/examples.js'), 'utf8'), context)

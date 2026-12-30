@@ -7,9 +7,9 @@ import {extractFiles,type EntryInfo,type Target} from './zipEntries'
 import type {MaterialPlan} from './materials'
 import {DOMParser,XMLSerializer,type Element} from '@xmldom/xmldom'
 
-export type TestPlan=
+export type TestPlan={script?:string} & (
   | {staged?:false;path:string;files:Map<string,EntryInfo>;materials?:MaterialPlan;judging?:string;digests?:Map<string,string>}
-  | {staged:true;path:string;files:Map<string,string>;materials?:never;judging:string}
+  | {staged:true;path:string;files:Map<string,string>;materials?:never;judging:string})
 export const testFile=/^\d{1,12}(?:\.a)?$/
 export const testGuide=[
   '# Тесты задачи','',
@@ -27,6 +27,7 @@ export const testGuide=[
   'После добавления теста сохраните набор, заполните пустой вход в IDE и нажмите «Обновить».',
   'Исключённые пары остаются в подпапках excluded-… и не попадают в экспорт.',
   'При правке входа с method="generated" обновите и способ генерации перед переносом на сайт.',
+  'generation.txt — исходный сценарий Polygon на момент импорта. Не исполняется и не отправляется. Для правок используйте cmd в judging.xml.',
   'Приложение не запускает команды и не пересчитывает ответы. ZIP переносит файлы и XML без запуска.',
   ''
 ].join('\n')
@@ -39,7 +40,7 @@ export async function entries(root:string){
   if(!stat.isDirectory()) throw Error('tests должна быть папкой без ссылок.')
   const result:string[]=[]
   for(const entry of await fs.readdir(dir,{withFileTypes:true})){
-    if(!testFile.test(entry.name)&&entry.name!=='judging.xml'&&entry.name!=='README.md') continue
+    if(!testFile.test(entry.name)&&entry.name!=='judging.xml'&&entry.name!=='README.md'&&entry.name!=='generation.txt') continue
     if(!entry.isFile()) throw Error('Нужен обычный файл tests/'+entry.name)
     result.push(entry.name)
   }
@@ -184,7 +185,7 @@ export async function inspectTests(root:string,selected?:string,fallback=false){
 }
 
 // Validate the full archive in isolation before adding files to a teacher's existing folder.
-async function fillTests(root:string,plan:TestPlan){
+export async function fillTests<T=void>(root:string,plan:TestPlan,finish?:()=>Promise<T>){
   const temp=await fs.mkdtemp(join(tmpdir(),'polydesk-fill-'))
   const written=new Map<string,string>()
   const dir=join(root,'tests')
@@ -207,6 +208,7 @@ async function fillTests(root:string,plan:TestPlan){
       written.set(path,await stamp(path))
     }
     for(const [path,before] of written) if(await stamp(path)!==before) throw Error('Папка тестов изменилась во время импорта.')
+    return await finish?.()
   } catch(e) {
     for(const [path,before] of written)
       if(await stamp(path).catch(()=>null)===before) await fs.unlink(path).catch(()=>{})
@@ -242,9 +244,13 @@ export async function installTests(root:string,plan?:TestPlan,source?:string,fil
   const copy=source?await entries(source):[]
   if(!plan?.files.size&&!copy.length&&!plan?.judging) return
   const dir=join(root,'tests')
-  if(fillMissing&&plan) return fillTests(root,plan)
+  if(fillMissing&&plan){await fillTests(root,plan);return}
   await fs.mkdir(dir)
   const written=new CreatedFiles()
+  async function rollback(){
+    await written.rollback()
+    await fs.rmdir(dir).catch(()=>{})
+  }
   async function write(name:string,value:string){
     await written.write(join(dir,name),value)
   }
@@ -254,14 +260,15 @@ export async function installTests(root:string,plan?:TestPlan,source?:string,fil
       await written.track(join(dir,name))
     }
     if(!copy.includes('README.md')) await write('README.md',testGuide)
+    if(plan?.script!==undefined) await write('generation.txt',plan.script)
     if(plan?.judging) await write('judging.xml',plan.judging)
-    if(!plan?.files.size) return
+    if(!plan?.files.size) return rollback
     if(plan.staged){
       for(const [name,digest] of plan.files){
         if(!testFile.test(name)) throw Error('Неверное имя теста.')
         await installStaged(join(plan.path,name),join(dir,name),digest,written)
       }
-      return
+      return rollback
     }
     const targets=new Map<string,Target>()
     for(const [name,info] of plan.files){
@@ -270,9 +277,9 @@ export async function installTests(root:string,plan?:TestPlan,source?:string,fil
         onDigest:plan.digests?(value:string)=>plan.digests!.set(name,value):undefined})
     }
     await extractFiles(plan.path,targets,written)
+    return rollback
   } catch(e) {
-    await written.rollback()
-    await fs.rmdir(dir).catch(()=>{})
+    await rollback()
     throw e
   }
 }

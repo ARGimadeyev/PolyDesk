@@ -20,7 +20,7 @@ import {hash,type Choices} from './versions'
 type Row=TestSheet['rows'][number]
 type Group=TestSheet['groups'][number]
 type Pair=Omit<Row,'id'> & {input:string;answer?:string}
-type Api=Pick<Polygon,'summary'|'call'|'saveTestData'|'generationScript'>
+type Api=Pick<Polygon,'progress'|'summary'|'call'|'saveTestData'|'generationScript'>
 type ApiTest=ApiDisplay & {index:number;manual:boolean;useInStatements:boolean;input?:string;inputBase64?:string;scriptLine?:string;
   points?:number;description?:string;group?:string}
 type ApiGroup={name:string;pointsPolicy:string;feedbackPolicy:string;dependencies:string[]}
@@ -78,7 +78,7 @@ async function downloadSet(api:Api,remote:Remote,root:string,width:number,base?:
   async function metadata(){
     const tests=await api.call('problem.tests',{...params(remote),noInputs:'false'}) as ApiTest[]
     if(!Array.isArray(tests)||tests.length>100000) throw invalid()
-    if(!base&&!tests.length) throw Error('В наборе tests нет тестов. Задача не импортирована.')
+    if(!base) api.progress?.check()
     // A draft without a main solution has inputs but no generated answers.
     let solutions:{tag:string}[]|undefined
     if(checkSolutions){
@@ -96,11 +96,13 @@ async function downloadSet(api:Api,remote:Remote,root:string,width:number,base?:
     return {tests,groups,disabled:false,script,solutions}
   }
   const first=await metadata()
+  api.progress?.step('Загрузка тестов',0,first.tests.length)
   const hasAnswers=first.solutions===undefined||first.solutions.some(s=>s.tag==='MA')
   const rows:Row[]=[],dir=join(root,'tests')
   await fs.mkdir(dir)
   let total=0
   for(const [i,t] of first.tests.entries()){
+    api.progress?.check()
     if(!Number.isSafeInteger(t.index)||t.index<1||i>0&&first.tests[i-1].index>=t.index||typeof t.manual!=='boolean'||typeof t.useInStatements!=='boolean'||
       (!t.manual&&!t.scriptLine)||typeof (t.group??'')!=='string'||typeof (t.description??'')!=='string') throw invalid()
     const id=String(i+1).padStart(width,'0')
@@ -114,6 +116,8 @@ async function downloadSet(api:Api,remote:Remote,root:string,width:number,base?:
     if(hasAnswers) await api.saveTestData(t.index,true,input+'.a')
     total+=(await fs.stat(input)).size+(hasAnswers?(await fs.stat(input+'.a')).size:0)
     if(total>4*1024**3) throw Error('Размер набора Polygon превышает 4 ГиБ.')
+    if(i===first.tests.length-1||i%Math.max(1,Math.floor(first.tests.length/500))===0)
+      api.progress?.step('Загрузка тестов',i+1,first.tests.length)
     rows.push({...apiDisplay(t),id,group:t.group??'',points:String(t.points??''),sample:t.useInStatements,
       description:t.description??'',method:t.manual?'manual':'generated',cmd:t.manual?'':t.scriptLine!})
   }
@@ -136,7 +140,7 @@ async function downloadSet(api:Api,remote:Remote,root:string,width:number,base?:
 }
 
 export async function importWorkingSet(api:Api,remote:Remote,root:string){
-  const {rows,groups,files,dir,hasAnswers,recheck}=await downloadSet(api,remote,root,2)
+  const {first,rows,groups,files,dir,hasAnswers,recheck}=await downloadSet(api,remote,root,2)
   const {timeLimitMs,memoryLimitMb}=remote.data
   const node=parseJudging('<judging><testset name="tests"><time-limit>'+timeLimitMs+'</time-limit>'+
     '<memory-limit>'+memoryLimitMb*1048576+'</memory-limit><input-path-pattern>tests/%02d</input-path-pattern>'+
@@ -145,7 +149,7 @@ export async function importWorkingSet(api:Api,remote:Remote,root:string){
     rows:rows.map(r=>({...r,id:''})),groups:groups.map(g=>({...g,id:''}))})
   if(Buffer.byteLength(judging)>16*1024**2) throw Error('Размер judging.xml превышает 16 МиБ.')
   const examples=await initialExamples(rows,dir,hasAnswers)
-  return {tests:{staged:true as const,path:dir,files,judging},examples,count:rows.length,hasAnswers,recheck}
+  return {tests:{staged:true as const,path:dir,files,judging,script:first.script},examples,count:rows.length,hasAnswers,recheck}
 }
 
 async function fetchSet(api:Api,remote:Remote,root:string,width:number,base:TestSnapshot,mapping?:RowMapping|'preview',afterWrite=false){

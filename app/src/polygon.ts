@@ -1,3 +1,5 @@
+import {setTimeout as delayMs} from 'node:timers/promises'
+import type {ImportProgress} from './importProgress'
 import {createHash,randomBytes} from 'node:crypto'
 import {checkFields,fields,keys,type Fields} from './model'
 
@@ -68,6 +70,7 @@ function transportError(error:unknown,method:string,response?:Response){
 }
 
 export class Polygon {
+  progress?:ImportProgress
   private last=-400
   constructor(private auth:Credentials) {
     if(!/^[1-9]\d{0,14}$/.test(auth.id) || !auth.key || !auth.secret)
@@ -79,7 +82,8 @@ export class Polygon {
     const now=performance.now()
     const start=Math.max(now,this.last+400,method==='problems.list'?nextList:0)
     if(method==='problems.list') nextList=start+1100
-    await new Promise(resolve=>setTimeout(resolve,start-now))
+    await delayMs(start-now,undefined,{signal:this.progress?.signal})
+    this.progress?.request()
     this.last=performance.now()
     const signedParams=signed(method,params,key,secret,undefined,undefined,file)
     let body:URLSearchParams|FormData=signedParams
@@ -89,12 +93,13 @@ export class Polygon {
       form.set('file',new Blob([new Uint8Array(file)],{type:checkImage(file)==='png'?'image/png':'image/jpeg'}),values.name)
       body=form
     }
+    const timeout=AbortSignal.timeout(method==='problem.package'?300000:
+      method==='problem.testInput'||method==='problem.testAnswer'?120000:25000)
     let response:Response
     try {
       response=await fetch('https://polygon.codeforces.com/api/'+method,{
         method:'POST',body,redirect:'error',
-        signal:AbortSignal.timeout(method==='problem.package'?300000:
-          method==='problem.testInput'||method==='problem.testAnswer'?120000:25000),credentials:'omit'
+        signal:this.progress?AbortSignal.any([timeout,this.progress.signal]):timeout,credentials:'omit'
       })
     } catch(error){throw transportError(error,method)}
     if(response.status===429){
@@ -102,7 +107,7 @@ export class Polygon {
       const delay=Number(response.headers.get('retry-after')??(method==='problems.list'?8:2))
       const limit=transportError(new RateLimitError(),method,response)
       if(!retry||file||!retryReads.has(method)||!Number.isFinite(delay)||delay>10) throw limit
-      await new Promise(resolve=>setTimeout(resolve,Math.max(2,delay)*1000))
+      await delayMs(Math.max(2,delay)*1000,undefined,{signal:this.progress?.signal})
       try {
         const next=await this.request(method,values,undefined,false)
         diagnostics.set(next,polygonFailures(limit))
@@ -225,8 +230,19 @@ export class Polygon {
     const response=await this.request('problem.package',{problemId:this.auth.id,packageId:String(plan.id),type:plan.type})
     return savePackage(response,destination,plan.revision)
   }
-  async read():Promise<Remote> {
+  async metadata():Promise<Remote> {
+    const item=await this.summary()
+    if(item.accessType!=='OWNER'||!item.owner) throw Error('Для выборочного импорта нужен владелец задачи.')
+    const info=await this.call('problem.info',{problemId:this.auth.id}) as {timeLimit:number;memoryLimit:number}
+    const data={title:item.name,timeLimitMs:info.timeLimit,memoryLimitMb:info.memoryLimit,
+      legend:'',input:'',output:'',notes:''}
+    checkFields(data)
+    return {id:item.id,name:item.name,owner:item.owner,revision:item.revision,modified:item.modified,
+      working:item.workingCopyRevision??null,access:item.accessType,data}
+  }
+  async read(ownerOnly=false):Promise<Remote> {
     const before=await this.summary()
+    if(ownerOnly&&(before.accessType!=='OWNER'||!before.owner)) throw Error('Для выборочного импорта нужен владелец задачи.')
     const params={problemId:this.auth.id}
     const info=await this.call('problem.info',params) as {timeLimit:number;memoryLimit:number;inputFile?:string;outputFile?:string}
     const languages=await this.call('problem.statements',params) as Record<string,Params>

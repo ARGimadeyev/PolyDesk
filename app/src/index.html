@@ -42,6 +42,7 @@
     <button id="history"><svg><use href="#historyIcon"/></svg>История</button>
     <hr>
     <div class="label">Polygon <span id="boundId"></span></div>
+    <button id="completeImport" hidden><svg><use href="#cloudIcon"/></svg>Доимпортировать…</button>
     <button id="compareServer"><svg><use href="#mergeIcon"/></svg>Сравнить с Polygon</button>
     <button id="receive"><span aria-hidden="true">↓</span>Получить изменения</button>
     <button id="send"><span aria-hidden="true">↑</span>Отправить изменения</button>
@@ -76,6 +77,7 @@
     </header>
     <div id="alert" role="alert" hidden><span></span><button aria-label="Закрыть сообщение">×</button></div>
     <div id="localStatus" hidden><span role="status"></span><button id="inspectLocal">Сравнить</button></div>
+    <div id="missingPart" hidden><span></span><button id="fillPart">Доимпортировать</button></div>
     <section id="statementPage">
       <div class="limits">
         <h1>Условие</h1>
@@ -172,8 +174,7 @@
       <div class="brand"><img src="polydesk.png" width="38" height="38" alt=""><span>Poly<span class="suffix">Desk</span></span></div>
       <h2>Задачи</h2>
       <button id="new" class="primary"><svg><use href="#plus"/></svg>Создать задачу</button>
-      <button id="addTask" popovertarget="addMenu"><svg><use href="#folder"/></svg>Добавить задачу ▾</button>
-      <div id="addMenu" class="menu" popover>
+      <div id="addMenu" role="group" aria-label="Импорт и открытие">
         <button id="transfer"><svg><use href="#cloudIcon"/></svg>Импорт из Polygon…</button>
         <button id="zip"><svg><use href="#archiveIcon"/></svg>Импорт ZIP…</button>
         <button id="open"><svg><use href="#folder"/></svg>Открыть папку…</button>
@@ -188,25 +189,37 @@
     <div class="panelTop"><h2 id="heading"></h2><button id="dismiss" aria-label="Закрыть">×</button></div>
     <div class="scroll">
       <div id="auth" hidden>
-        <p>Ключ и секрет действуют до закрытия приложения. Их можно запомнить с защитой ОС. PIN не сохраняется.</p>
+        <p class="credentials">Ключ и секрет действуют до закрытия приложения. Их можно запомнить с защитой ОС. PIN не сохраняется.</p>
         <label class="target">ID задачи<input id="problemId" inputmode="numeric" placeholder="Например, 12345"></label>
-        <label>Ключ API<input id="key" type="password" autocomplete="off"></label>
-        <label>Секрет API<input id="secret" type="password" autocomplete="off"></label>
+        <label class="credentials">Ключ API<input id="key" type="password" autocomplete="off"></label>
+        <label class="credentials">Секрет API<input id="secret" type="password" autocomplete="off"></label>
         <label class="target">PIN задачи<input id="pin" type="password" autocomplete="off" placeholder="Если требуется"></label>
         <div class="keyActions">
-          <button id="remember">Запомнить доступ</button>
+          <small id="keyState" hidden>Ключ подключён</small>
+          <button id="changeKey" hidden>Сменить ключ</button>
+          <button id="remember" class="credentials">Запомнить доступ</button>
           <button id="forget">Забыть ключ</button>
         </div>
-        <p id="importHint">Импорт по ID загружает задачу с тестами. Если нет актуального полного пакета, владелец может импортировать рабочую копию без ZIP.</p>
+        <fieldset id="importHint" hidden>
+          <legend>Что загрузить</legend>
+          <label><input id="importStatement" type="checkbox" checked>Условие<small>Тексты, переводы и изображения</small></label>
+          <label><input id="importTests" type="checkbox" checked>Тесты<small>Входы, ответы, группы, сценарий и примеры</small></label>
+          <small id="importDescription"></small>
+        </fieldset>
         <p id="syncHint">Можно выбрать переводы, разделы и лимиты для Push. Владелец может сравнить тесты, группы и примеры. Удаление требует отдельного подтверждения. Ответы .a и решения не отправляются. Чтение через API может создать вашу рабочую копию на сайте.</p>
       </div>
       <div id="details"></div>
       <div id="impact" hidden></div>
       <div id="problemError" role="alert"></div>
     </div>
+    <div id="importActivity" hidden>
+      <span id="importProgress" role="status"></span>
+      <button id="cancelImport">Отменить</button>
+    </div>
     <div class="actions">
+      <button id="compareImport">Сравнить с Polygon</button>
       <button id="package">ZIP с тестами</button>
-      <button id="download">Импорт по ID</button>
+      <button id="download" class="primary">Импорт по ID</button>
       <button id="polygon" class="primary">Сравнить с Polygon</button>
       <button id="back">← К сравнению</button>
       <button id="reviewPull">Проверить получение</button>

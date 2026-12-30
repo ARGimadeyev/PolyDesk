@@ -1,6 +1,6 @@
 type Theme='system'|'light'|'dark'
 type LocalStatus=Awaited<ReturnType<import('./workspace').Workspace['status']>>
-let accessMode:'settings'|'import'|'compare'|'receive'|'send'='settings'
+let accessMode:'complete'|'settings'|'import'|'compare'|'receive'|'send'='settings'
 let serverMessage=''
 let localInfo:LocalStatus
 let previousTests:string|undefined
@@ -19,6 +19,15 @@ function resetStatus(){
 function navigationState(){
   const unavailable=pending||testsDirty||!linked()
   for(const id of ['compareServer','receive','send']) field(id).disabled=unavailable||primary()!=='russian'
+  const parts=localInfo?.parts
+  const incomplete=!!parts&&(!parts.statement||!parts.tests)
+  byId('completeImport').hidden=!incomplete
+  const missing=incomplete&&(!byId('testPage').hidden&&!parts.tests||
+    !byId('statementPage').hidden&&!(byId('samples').hidden?parts.statement:parts.tests))
+  byId('missingPart').hidden=!missing
+  if(missing) byId('missingPart').querySelector('span')!.textContent=
+    !byId('testPage').hidden||!byId('samples').hidden?'Тесты и примеры не импортированы':'Условие не импортировано'
+  field('completeImport').disabled=field('fillPart').disabled=unavailable
   field('stash').disabled=field('disk').disabled=unavailable
   field('toTests').disabled=!linked()||pending
   field('save').classList.toggle('primary',!field('save').disabled)
@@ -142,6 +151,11 @@ function setupNavigation(){
   byId('toEditor').onclick=()=>panel.close()
   byId('toStatement').onclick=()=>showExamples(false)
   byId('toTests').onclick=()=>run('tests')
+  byId('completeImport').onclick=byId('fillPart').onclick=()=>{
+    if(changed){notice('Перед доимпортом сохраните локальные изменения.');return}
+    accessMode='complete'
+    void run('cloud')
+  }
   byId('transfer').onclick=()=>{accessMode='import';void run('cloud')}
   byId('cloud').onclick=()=>{accessMode='settings';void run('cloud')}
   byId('compareServer').onclick=()=>{accessMode='compare';void run('cloud')}

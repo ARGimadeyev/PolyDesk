@@ -1,6 +1,6 @@
 # Карта проекта PolyDesk
 
-Актуально для кода 0.3.0-beta.1 на 29 декабря 2026 года. [Журнал](changes.md) · [Открытые задачи](known-issues.md)
+Актуально для кода 0.3.0-beta.1 на 30 декабря 2026 года. [Журнал](changes.md) · [Открытые задачи](known-issues.md)
 
 ## С чего начать
 
@@ -13,7 +13,7 @@
 | Разделы, меню, переводы | index.html, style.css → navigation, theme, languages, inserts → book, texPackages | languages.test, insert | languages, preview | [Условие](#границы-текущего-редактора) |
 | Папка, история, внешняя правка | openProject, saveProject → model, project, projectStatus, versions | project.test, sync.test | next.test, navigation, workflow | [Версии](#три-разных-механизма-версий) |
 | Каталог и ключ | tasks, remember → library, vault | next.test | library | [Профиль](#какие-данные-где-хранятся) |
-| ZIP, импорт по ID | zip, download → archive, packages, materials, zipEntries, testFiles, testPull, testSamples | test-files.test, next.test | full-import.test, library | [Архив](#где-искать-реализацию) |
+| ZIP, импорт по ID | zip, download → partialImport, importProgress, archive, packages, materials, zipEntries, testFiles, testPull, testSamples | test-files.test, next.test | full-import.test, selective, library | [Архив](#где-искать-реализацию) |
 | Файлы и программы | filePage → Workspace → programs, programWrite, materials, testFiles, testGroups | programs.test | full-import.test, files, library | [Ядро](#граница-ядра) |
 | Пары, XML и группы | groups → saveTests → testEditor, testGroups, project | test-editor.test, test-files.test | full-import.test, workflow | [Таблица](#что-нужно-для-первой-пробы) |
 | Сверка и восстановление | checkTests, restoreTests → testAudit, testHistory, versions | full-import.test | workflow | [История](#совместимость-с-внешними-инструментами) |
@@ -46,6 +46,7 @@
 | Версии | [versions.ts](../app/src/versions.ts) вычисляет diff и трёхстороннее слияние. Класс `Storage` хранит снимки, черновики, привязку и исходный PDF. [library.ts](../app/src/library.ts) хранит выбор общей папки и недавние задачи. `catalog()` проверяет problem.json в прямых подпапках при открытии списка, `reserve()` создаёт свободный каталог через mkdir. Проверки в tests/next.test.cjs и tests/library.cjs. |
 | Polygon | [languageSync.ts](../app/src/languageSync.ts) сравнивает переводы по языку и разделу отдельно от базовых полей. Проверки в [api-languages.test.cjs](../app/tests/api-languages.test.cjs). [polygon.ts](../app/src/polygon.ts) подписывает запросы, читает задачу, определяет допустимые действия и отправляет выбранные изменения. [vault.ts](../app/src/vault.ts) работает с защищённым хранилищем ОС. [Подробности Pull и Push](sync.md). |
 | Два сценария ZIP | [archive.ts](../app/src/archive.ts) читает поддерживаемые данные локального архива. [packages.ts](../app/src/packages.ts) выбирает готовый пакет с тестами и проверяет его перед отдельным сохранением. При импорте по ID `Workspace.importWithTests` использует полный пакет чистой текущей ревизии, если он доступен. `checkImportTests` сверяет состав, `installTests` переносит пары и XML, `keepPackage` сохраняет весь ZIP. Для старой привязки без набора проверяются общая ревизия и отсутствие местных тестов и XML. Проверки в [full-import.test.cjs](../app/tests/full-import.test.cjs) и [library.cjs](../app/tests/library.cjs). |
+| Выбор частей по ID | [partialImport.ts](../app/src/partialImport.ts) читает только выбранные части через Polygon.read или Polygon.metadata и importWorkingSet. Публикация привязки завершает файловую операцию. [importProgress.ts](../app/src/importProgress.ts) считает запросы в Polygon.request, передаёт этап из Workspace через preload, прерывает загрузку по отдельному IPC cancel-import. Сценарий [selective.cjs](../app/tests/selective.cjs) проверяет обе темы и направления доимпорта. |
 | Импорт рабочей копии | При первом импорте владельцем без актуального пакета [workspace.ts](../app/src/workspace.ts) вызывает `importWorkingSet` из [testPull.ts](../app/src/testPull.ts). Импорт и Pull используют одно чтение пар и групп. [testSamples.ts](../app/src/testSamples.ts) собирает открытые примеры, [testEditor.ts](../app/src/testEditor.ts) формирует XML. [testFiles.ts](../app/src/testFiles.ts) переносит проверенные файлы из временной папки. Для сравнения сохраняются хеши из этой папки. |
 | PDF | [pdf.ts](../app/src/pdf.ts) формирует TeX и запускает pdfLaTeX. [Шаблоны и шрифты](../app/src/polygon-template) входят в проект. [texlive.py](../app/scripts/texlive.py) и [prepare-tex.cjs](../app/scripts/prepare-tex.cjs) готовят встроенный движок. [setup-tex.cjs](../app/scripts/setup-tex.cjs) настраивает отдельный движок для разработки. [previewWindow.ts](../app/src/previewWindow.ts) управляет одним независимым окном PDF. Повторный запрос обновляет содержимое, закрытие редактора уничтожает окно. Во время перезагрузки экспорт заблокирован. [previewPreload.ts](../app/src/previewPreload.ts), [preview.html](../app/src/preview.html), [preview.ts](../app/src/preview.ts) и [preview.css](../app/src/preview.css) показывают документ. [Сборка и сверка](pdf.md). |
 
@@ -75,7 +76,7 @@ Workspace передаёт системный путь Documents в [Library.ens
 
 - **Папка задачи** содержит `problem.json` и разделы каждого языка в `statement/`. В `tests/` лежат числовые пары и `judging.xml`. При импорте по ID из готового пакета в корне сохраняется исходный ZIP. Примеры и дополнительные данные PDF находятся в JSON. [Пример задачи](../app/examples/sum).
 - **Профиль Electron** определяется через `app.getPath('userData')`. В нём лежат `library.json`, зашифрованный `polygon-access.json` при выбранном запоминании ключа и `versions/`. Черновики без папки находятся в `versions/drafts/`.
-- **Для каждой папки** выделен `versions/<хеш пути>/`. Здесь хранятся снимки, черновики задачи в `drafts/`, базы условия и тестов в `polygon.json` и `polygon-tests.json`, история набора в `test-history/` и кеш PDF с именем по содержимому. История и черновики содержат открытый текст. Перенос папки на другой путь не переносит эти данные.
+- **Для каждой папки** выделен `versions/<хеш пути>/`. Здесь хранятся снимки, черновики задачи в `drafts/`, базы условия и тестов в `polygon.json` и `polygon-tests.json`, история набора в `test-history/` и кеш PDF с именем по содержимому. В `polygon.json` признаки `parts.statement` и `parts.tests` отделяют отсутствующие данные от пустых. У прежних привязок поля parts нет. Ревизия условия берётся из polygon.json, набора из snapshot.revision в polygon-tests.json. История и черновики содержат открытый текст. Перенос папки на другой путь не переносит эти данные.
 - **Git PolyDesk** хранит исходный код приложения, документацию, шаблоны, встроенный образец и тесты. Зависимости, сборка и установленный локально TeX исключены через [.gitignore](../.gitignore).
 
 ## Совместимость с внешними инструментами
@@ -139,7 +140,7 @@ Workspace передаёт системный путь Documents в [Library.ens
 
 - `npm run test:only -- test-editor.test test-files.test full-import.test insert` — пример выборки по индексу. Можно передать одно имя. `languages` и `languages.test` различаются.
 - `npm test` — Node и диалог сохранения в VM. [full-import.test.cjs](../app/tests/full-import.test.cjs) подменяет Electron и API при проверке Workspace, требует установленного модуля Electron. Для ядра оставлять независимые тесты.
-- `npm run test:ui` — девять сценариев Electron в графической сессии, [изолированные профили](../app/tests/launch.cjs), подмена Polygon. [archive.cjs](../app/tests/archive.cjs) готовит тестовые ZIP.
+- `npm run test:ui` — десять сценариев Electron в графической сессии, [изолированные профили](../app/tests/launch.cjs), подмена Polygon. [archive.cjs](../app/tests/archive.cjs) готовит тестовые ZIP.
 - `npm run test:all` — оба набора выше на одной сборке. Нужен локальный TeX. Решения из задач не запускаются. Реальный Polygon проверяют отдельно по [правилам обмена](sync.md#когда-разрешён-push).
 - Для [сверки PDF](pdf.md#сверка) задайте `POLYDESK_ZIP` с путём к разрешённому локальному пакету и `POLYDESK_COMPARE=1`. Для замеров запуска — `npm run bench`.
 

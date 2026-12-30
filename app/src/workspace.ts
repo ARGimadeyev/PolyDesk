@@ -1,3 +1,6 @@
+import {ImportProgress,type Parts} from './importProgress'
+import {partialImport} from './partialImport'
+import {isDeepStrictEqual as equal} from 'node:util'
 import {pathToFileURL} from 'node:url'
 import {planAddProgram,applyProgramPlan,programPage,type AddProgram,type ProgramPlan} from './programs'
 import type {ChooseName} from './materials'
@@ -43,6 +46,7 @@ type Preview = {
   reviewed?:{images:Resources;result:Fields;target?:Fields;book?:Remote['book'];targetBook?:Remote['book']}
 }
 export type Request = {
+  parts?:Parts
   draft:Fields & LocalExamples
   version?:string
   program?:AddProgram
@@ -66,6 +70,8 @@ export class Workspace {
   private store=new Storage(join(app.getPath('userData'),'versions'))
   private library=new Library(app.getPath('userData'))
   private vault=new Vault(app.getPath('userData'),safeStorage)
+  private progress?:ImportProgress
+  cancelImport(){this.progress?.cancel()}
   private preview?:Preview
   private restorePlan?:{root:string;id:string;revision:string;examples:boolean}
   private testHistory(p:Project){return new TestHistory(app.getPath('userData'),p.root)}
@@ -170,11 +176,11 @@ export class Workspace {
     }
     return renderPdf(data,p?.root)
   }
-  private async createLocal(data:Request['draft'] & Pick<import('./model').Problem,'printSections'>,source?:Project,tests?:TestPlan,folderName=data.title,resources?:Resources) {
+  private async createLocal(data:Request['draft'] & Pick<import('./model').Problem,'printSections'>,source?:Project,tests?:TestPlan,folderName=data.title,resources?:Resources,bind?:(root:string)=>Promise<void>) {
     await this.library.ensureFolder(app.getPath('documents'))
     const root=await this.library.reserve(folderName)
     if(!root) throw Error('Выберите папку задач.')
-    try {return await createProject(root,data,source,tests,resources)}
+    try {return await createProject(root,data,source,tests,resources,bind)}
     catch(e){
       await fs.rmdir(root).catch(()=>{})
       throw e
@@ -226,6 +232,7 @@ export class Workspace {
     let common:Fields|null=p.data
     let other:Fields=fields(disk.data)
     let remote:Remote|undefined,identity:string|undefined
+    let parts:Parts|undefined
     let bindingReason=''
     let sync:Preview['sync'],translations:Preview['translations']
     const d=request.draft
@@ -250,10 +257,13 @@ export class Workspace {
     if(source==='polygon') {
       if((d.book?.primary??'russian')!=='russian') throw Error('Сравнение с Polygon доступно для основного русского условия.')
       const conn=this.connect(request.auth)
-      remote=await conn.api.read()
+      parts=await this.store.parts(p.root)
+      const binding=await this.store.binding(p.root,conn.identity)
+      if(parts&&!binding.base) throw Error(binding.reason)
+      remote=parts?.statement===false?await conn.api.metadata():await conn.api.read()
       this.auth=conn.session
       identity=conn.identity
-      const {base,reason}=await this.store.binding(p.root,identity)
+      const {base,reason}=binding
       bindingReason=reason
       common=base?.data??null
       sync=syncStatus(base,local,remote)
@@ -266,10 +276,19 @@ export class Workspace {
         sync={...sync,push:true,status:'Есть локальные правки переводов или разделов.'}
       }
       other=remote.data
+      if(parts?.statement===false){
+        common=other=local
+        translations=undefined
+        const baseRevision=parts.tests?(await this.store.testBase(p.root))?.revision??null:null
+        sync={...sync,baseRevision,push:false,pull:false,status:parts.tests?
+          'Условие не импортировано. Доступна сверка тестов.':'Загружены только название и лимиты.'}
+      }
     }
     const merge=mergeFields(common,local,other)
     this.preview={source,merge,disk,remote,identity,sync,translations,supplement,before:JSON.stringify(d)}
-    if(remote && sync) return {kind:'comparison' as const,remote,sync,actions:syncActions(sync,remote),bindingReason,translations,
+    if(remote && sync) return {kind:'comparison' as const,remote,sync,actions:{...syncActions(sync,remote),
+      ...(parts?.tests===false&&{compareTests:false,addTest:false}),
+      ...(parts&&(!parts.statement||!parts.tests)&&{commit:false})},bindingReason,translations,
       origins:origins(common,local,other),conflicts:merge.conflicts.map(key=>({key,local:local[key],other:other[key],fragments:merge.fragments[key]}))}
     const additional=extraChanges(d,{book:supplement.book,examples:supplement.examples??disk.data.examples})
     return {kind:'preview' as const,source,merge,diff:changes(local,other),additional}
@@ -351,8 +370,11 @@ export class Workspace {
     const plan=this.current(request,p)
     const {remote,sync}=plan
     const {api,identity}=this.connect(request.auth)
+    const common=await this.store.common(p.root,identity)
+    const revision=(await this.store.parts(p.root))?.statement===false?
+      (await this.store.testBase(p.root))?.revision:common?.revision
     if(plan.source!=='polygon'||!remote||!sync||!syncActions(sync,remote).addTest||identity!==plan.identity||
-       (await this.store.common(p.root,identity))?.revision!==remote.revision)
+       !common||revision!==remote.revision)
       throw Error('Для Push теста сравните свою привязанную задачу и выполните Pull при необходимости.')
     ensureDisk(plan.disk,await openProject(p.root))
     if(!send){
@@ -407,7 +429,7 @@ export class Workspace {
     if(push && blocked) throw Error(blocked)
     plan.reviewed={result,target,book,targetBook,images}
     const unsaved=keys.some(k=>plan.merge.local[k]!==plan.disk.data[k])
-    return {kind:'impact' as const,push,canPushCommit:push&&plan.remote.modified===false,server,disk,images:[...images.keys()],packages:book?.packages,languageServer:languageChanges(plan.remote.book,targetBook),
+    return {kind:'impact' as const,push,canPushCommit:push&&plan.remote.modified===false&&(await this.store.parts(p.root))?.tests!==false,server,disk,images:[...images.keys()],packages:book?.packages,languageServer:languageChanges(plan.remote.book,targetBook),
       languageDisk:languageChanges(plan.disk.data.book,book),editor:unsaved?editor:null}
   }
   private async commit(request:Request,p:Project) {
@@ -533,10 +555,12 @@ export class Workspace {
   }
   private async importWithTests(api:Polygon,identity:string,existing?:{project:Project;revision:number|null}){
     const {checkImportTests,keepPackage,NoPackageError}=await import('./packages.js')
+    api.progress?.step('Поиск актуального ZIP')
     const plan=await api.packageInfo().catch(error=>{
       if(!(error instanceof NoPackageError)||!error.owner||existing) throw error
       return undefined
     })
+    api.progress?.step('Условие и переводы')
     const remote=await api.read()
     const current=plan&&plan.revision===remote.revision&&remote.working===remote.revision&&remote.modified===false
     if(!current&&(existing||remote.access!=='OWNER'||remote.working!==remote.revision))
@@ -551,7 +575,9 @@ export class Workspace {
       let resources:Resources=new Map(),templates:string[]|undefined
       let recheck:(()=>Promise<void>)|undefined
       if(current){
+        api.progress?.step('Загрузка ZIP с тестами')
         const count=await api.downloadPackage(plan,file)
+        api.progress?.step('Проверка ZIP',count,count)
         const {readArchive}=await import('./archive.js')
         const archive=await readArchive(file,this.chooseName)
         if(archive.revision!==remote.revision) throw Error('Ревизия архива не совпадает с задачей.')
@@ -563,6 +589,7 @@ export class Workspace {
         if(remote.access==='OWNER'){
           const list=await api.call('problem.tests',{problemId:String(remote.id),testset:'tests',noInputs:'true'})
           importSamples(tests,examples,list as Parameters<typeof importSamples>[2])
+          if(Array.isArray(list)&&list.some(t=>t.manual===false)) tests.script=await api.generationScript()
         }
         tests.digests=new Map()
         const editable=[...tests.files.keys()].filter(name=>!name.endsWith('.a')).length
@@ -576,6 +603,7 @@ export class Workspace {
           (working.hasAnswers?'':'Без ответов — нет основного решения. ')+'ZIP и материалы пакета не загружены.'
       }
       if(!existing){
+        api.progress?.step('Ресурсы условия')
         if(remote.book) try {
           const packages=templates?.length?templates:await api.statementPackages()
           if(packages.length) remote.book.packages=packages
@@ -584,8 +612,10 @@ export class Workspace {
         if(!current) for(const name of await api.imageNames()) if(imageName.test(name)) names.add(name)
         await fetchImages(api,names,resources)
       }
+      api.progress?.step('Повторная сверка')
       await recheck?.()
       if(!sameRemote(remote,await api.read())) throw Error('Во время загрузки задача изменилась. Повторите импорт.')
+      api.progress?.installing()
       const project=existing?.project??await this.createLocal({...remote.data,printSections:remote.printSections,book:remote.book,examples},
         undefined,tests,'polygon-'+remote.id,resources)
       if(existing){
@@ -612,26 +642,63 @@ export class Workspace {
       return {project,remote,message}
     } finally {await fs.rm(temp,{recursive:true,force:true})}
   }
-  private async download(auth?:Credentials) {
+  private async download(request:Request) {
+    const progress=this.progress=new ImportProgress(value=>this.win.webContents?.send('import-progress',value))
+    try {
+      const result=await this.downloadParts(request,progress)
+      if(result?.kind==='state') result.warning+=' '+progress.summary()
+      if(result?.kind==='existing') result.message+=' '+progress.summary()
+      return result
+    } catch(error){
+      progress.check()
+      throw error
+    } finally {this.progress=undefined}
+  }
+  private async downloadParts({auth,parts={statement:true,tests:true},draft}:Request,progress:ImportProgress) {
+    if(typeof parts?.statement!=='boolean'||typeof parts.tests!=='boolean') throw Error('Проверьте выбор частей задачи.')
     if(!auth || !/^[1-9]\d{0,14}$/.test(auth.id)) throw Error('Укажите ID задачи.')
     await this.library.ensureFolder(app.getPath('documents'))
-    const dest=await this.library.destination(auth.id)
+    const dest=this.project&&await this.store.problemId(this.project.root)===auth.id?
+      {root:this.project.root,existing:true}:await this.library.destination(auth.id)
     if(!dest) return
     const {root}=dest
     const existing=dest.existing||await this.store.problemId(root)===auth.id&&await fs.lstat(root).then(s=>s.isDirectory(),()=>false)
     const active=existing&&this.project?.root===root
     if(!active&&!this.canDiscard()) return
-    if(existing) {
-      const project=active?this.project!:await openProject(root)
-      const names=allImages(project.data,project.data.book)
+    const projectHere=existing?(active?this.project!:await openProject(root)):undefined
+    const prior=existing?await this.store.parts(root):undefined
+    const add={statement:parts.statement&&!prior?.statement,tests:parts.tests&&!prior?.tests}
+    const legacyTests=existing&&!prior&&parts.tests&&!parts.statement&&
+      (await entries(root)).every(name=>name==='README.md')&&!await this.store.testBase(root)
+    const firstPartial=!existing&&(!parts.statement||!parts.tests)
+    if(firstPartial||legacyTests||prior&&(add.statement||add.tests)){
+      if(active&&draft&&projectHere&&(keys.some(k=>draft[k]!==projectHere.data[k])||
+        !equal(draft.book,projectHere.data.book)||examplesChanged(draft,projectHere)))
+        throw Error('Сначала сохраните локальные изменения.')
+      const {api,identity,session}=this.connect(auth)
+      api.progress=progress
+      const result=await partialImport(api,this.store,identity,add,
+        (data,tests,images,bind)=>this.createLocal(data,undefined,tests,'polygon-'+auth.id,images,bind),
+        projectHere?{project:projectHere,parts:prior}:undefined)
+      this.auth=session
+      this.warning=result.message+(add.tests?await this.rememberTests(result.project):'')
+      return this.saved(result.project,auth.id)
+    }
+    if(projectHere) {
+      const project=projectHere
+      const names=parts.statement&&prior?.statement!==false?allImages(project.data,project.data.book):new Set<string>()
       let message=''
-      const files=await entries(root)
-      const missing=files.every(name=>name==='README.md')
-      if(!files.some(name=>/^\d+$/.test(name))&&(!missing||project.readonly))
+      const checkTests=parts.tests&&prior?.tests!==false
+      const files=checkTests?await entries(root):[]
+      const empty=checkTests&&!files.some(name=>/^\d+$/.test(name))
+      const baseline=empty?await this.store.testBase(root):undefined
+      const missing=empty&&!prior&&!baseline&&files.every(name=>name==='README.md')
+      if(empty&&(!missing||project.readonly)&&baseline?.rows.length!==0)
         throw Error('В задаче нет входов. Проверьте локальные файлы и judging.xml. Дозагрузка не заменяет ваши данные.')
       if(!project.readonly){
         if(missing||names.size&&(auth.key||this.auth)){
           const {api,identity,session}=this.connect(auth)
+          api.progress=progress
           const {base,reason}=await this.store.binding(root,identity)
           if(missing){
             if(!base) throw Error(reason+' Загрузка тестов остановлена.')
@@ -644,16 +711,17 @@ export class Workspace {
           }
         }
       }
-      message+='Задача уже открыта. Выберите «Polygon API» и сравните изменения.'
+      message+='Задача уже открыта. Выберите «Сравнить с Polygon» для проверки изменений.'
       if(active) return {kind:'existing' as const,message}
       this.warning=message
       return this.saved(project,auth.id)
     }
     const {api,identity,session}=this.connect(auth)
+    api.progress=progress
     const {project,remote,message}=await this.importWithTests(api,identity)
     this.auth=session
     this.warning=message
-    try {await this.store.bind(project.root,identity,remote.data,remote.working,remote.book)}
+    try {await this.store.bind(project.root,identity,remote.data,remote.working,remote.book,parts)}
     catch {this.warning+=' Общая версия недоступна. При следующем сравнении проверьте все различия.'}
     return this.saved(project,session.id)
   }
@@ -809,7 +877,7 @@ export class Workspace {
       return {kind:'exported' as const,path}
     }
     if(action==='zip') return this.importZip()
-    if(action==='download') return this.download(request.auth)
+    if(action==='download') return this.download(request)
     if(action==='open'||action==='task'||action==='sample'||action==='new') {
       const root=action==='task'?(await this.library.resolve(request.version!)).root:action==='open'?await this.pick():undefined
       if((!root&&action==='open')||!this.canDiscard()) return
@@ -828,6 +896,13 @@ export class Workspace {
       return this.saved(created)
     }
     if(!p||this.example) throw Error('Сначала сохраните задачу в своей папке.')
+    if(['mapTests','compareTests','pullTests','updateTests','reviewTest','pushTest','commit','pushCommit','reviewPush','reviewPull','push'].includes(action)){
+      const parts=await this.store.parts(p.root)
+      if(parts&&!parts.tests&&['mapTests','compareTests','pullTests','updateTests','reviewTest','pushTest','commit','pushCommit'].includes(action))
+        throw Error('Набор тестов не импортирован.')
+      if(parts&&!parts.statement&&['reviewPush','reviewPull','push','commit','pushCommit'].includes(action))
+        throw Error('Условие не импортировано.')
+    }
     switch(action) {
       case 'save': case 'auto': return this.replace(p,request.draft)
       case 'history':return {kind:'history' as const,list:await this.store.list(p.root)}

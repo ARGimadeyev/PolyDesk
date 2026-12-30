@@ -1,3 +1,4 @@
+import type {Parts} from './importProgress'
 import fs = require('node:fs/promises')
 import {join} from 'node:path'
 import {createHash, randomUUID} from 'node:crypto'
@@ -139,6 +140,12 @@ export async function store(path:string,value:unknown) {
 function bindingId(identity:unknown){
   return typeof identity==='string'?identity.match(/\/([1-9]\d{0,14})$/)?.[1]:undefined
 }
+function importParts(value:unknown):Parts|undefined {
+  if(value===undefined) return
+  if(!value||typeof value!=='object'||!('statement' in value)||!('tests' in value)||
+    typeof value.statement!=='boolean'||typeof value.tests!=='boolean') throw Error('Повреждены сведения об импорте.')
+  return {statement:value.statement,tests:value.tests}
+}
 export class Storage {
   constructor(private dir:string) {}
   private async folder(root:string) {
@@ -211,6 +218,9 @@ export class Storage {
     const ref=await load(join(this.dir,hash(root),'polygon.json'))
     return bindingId(ref?.identity)
   }
+  async parts(root:string){
+    return importParts((await load(join(this.dir,hash(root),'polygon.json')))?.parts)
+  }
   async bindTests(root:string,identity:string,snapshot:import('./testAudit').TestSnapshot|null){
     await store(join(await this.folder(root),'polygon-tests.json'),{identity,snapshot})
   }
@@ -219,10 +229,15 @@ export class Storage {
     const ref=await load(join(dir,'polygon-tests.json'))
     if(!ref?.snapshot||!ref.identity) return
     const binding=await load(join(dir,'polygon.json'))
-    if(binding?.identity===ref.identity) return ref.snapshot
+    if(binding?.identity===ref.identity&&importParts(binding.parts)?.tests!==false) return ref.snapshot
   }
-  async bind(root:string,identity:string,data:Fields,revision?:number|null,book?:import('./book').Book) {
-    await store(join(await this.folder(root),'polygon.json'),{identity,data:fields(data),revision,book})
+  async bind(root:string,identity:string,data:Fields,revision?:number|null,book?:import('./book').Book,parts?:Parts) {
+    const file=join(await this.folder(root),'polygon.json')
+    if(!parts){
+      const previous=await load(file)
+      if(previous?.identity===identity) parts=importParts(previous.parts)
+    }
+    await store(file,{identity,data:fields(data),revision,book,parts})
   }
   async common(root:string,identity:string) {
     const {base}=await this.binding(root,identity)
@@ -233,7 +248,7 @@ export class Storage {
     const id=bindingId(ref?.identity)
     if(!id) return {id,base:null}
     checkFields(ref.data)
-    return {id,base:{data:fields(ref.data),book:ref.book as import('./book').Book|undefined}}
+    return {id,parts:importParts(ref.parts),revision:ref.revision as number|null,base:{data:fields(ref.data),book:ref.book as import('./book').Book|undefined}}
   }
   async binding(root:string,identity:string) {
     const ref=await load(join(await this.folder(root),'polygon.json'))

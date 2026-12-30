@@ -15,10 +15,12 @@ export function sameDisk(a:Project,b:Project){
 export type TestSummary={key:string;revision:string;count:number;bound:boolean}
 export async function projectStatus(open:Project,store:Storage,previous?:TestSummary){
   const disk=await openProject(open.root)
-  const {base,id}=await store.localBinding(disk.root)
+  const {base,id,parts,revision:common}=await store.localBinding(disk.root)
   const statement=!!base&&(!equal(fields(disk.data),base.data)||
     languageChanges(base.book,disk.data.book).length>0||languageChanges(disk.data.book,base.book).length>0)
-  const status={id,statement,diskChanged:!sameDisk(open,disk)}
+  const status={id,statement,diskChanged:!sameDisk(open,disk),parts,
+    statementRevision:parts?.statement===false?null:common}
+  if(parts?.tests===false) return {...status,tests:undefined,testError:undefined,testsRevision:null}
   try {
     const baseline=await store.testBase(disk.root)
     const {revision}=await readTestSheet(disk)
@@ -28,7 +30,7 @@ export async function projectStatus(open:Project,store:Storage,previous?:TestSum
       const changes=baseline?(await auditTests(disk,disk.data.examples,baseline)).differences:[]
       tests={key,revision,count:changes.length,bound:!!baseline}
     }
-    return {...status,tests,testError:undefined}
+    return {...status,tests,testError:undefined,testsRevision:baseline?.revision}
   } catch(error) {
     return {...status,tests:undefined,testError:error instanceof Error?error.message:'Не удалось проверить набор.'}
   }

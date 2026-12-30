@@ -8,6 +8,10 @@ contextBridge.exposeInMainWorld('desk', {
     if(!actions.includes(action)) throw Error('Неизвестная команда.')
     return ipcRenderer.invoke('project',action,request)
   },
+  cancelImport:()=>ipcRenderer.send('cancel-import'),
+  onImportProgress(listener:(value:import('./importProgress').Progress)=>void){
+    ipcRenderer.on('import-progress',(_event,value)=>listener(value))
+  },
   onArchiveName(choose:import('./materials').ChooseName){
     ipcRenderer.on('archive-name',async(_event,conflict)=>{
       const name=await choose(conflict).catch(()=>undefined)

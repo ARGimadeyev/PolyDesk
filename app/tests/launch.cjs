@@ -29,7 +29,6 @@ exports.command = async function command(page,id) {
   const click = key => page.locator('#'+key).click()
   if(['new','drafts','sample','open','zip','transfer'].includes(id)){
     if(!await page.locator('#catalogBar').isVisible()) await click('tasks')
-    if(!['new','drafts'].includes(id)) await click('addTask')
   }
   if(['copy','export','disk','stash'].includes(id)) await click('more')
   if(['testHistory','resetTests','openTestFolder'].includes(id)) await click('testOptions')

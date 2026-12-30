@@ -62,6 +62,7 @@ ipcMain.handle('preview', async (e, problem:import('./model').Problem) => {
   } catch(e) {return e instanceof Error?e.message:'Не удалось открыть PDF.'}
   finally {rendering=false}
 })
+ipcMain.on('cancel-import',e=>{if(trusted(e)) workspace.cancelImport()})
 ipcMain.on('dirty',(e, value) => { if (trusted(e)) dirty = value==='clean'||value==='draft'?value:'edited' })
 ipcMain.handle('project', async (e, action:string, request:Request) => {
   if (!trusted(e) || busy) return {kind:'error',error:'Дождитесь завершения операции.'}

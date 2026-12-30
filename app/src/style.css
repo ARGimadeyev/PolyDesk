@@ -226,11 +226,11 @@ h1 { font-size:26px; letter-spacing:-.7px; margin:0; font-weight:650 }
 #limits { display:flex; gap:12px; align-items:center; border-left:1px solid var(--line); padding-left:14px }
 #limits label { gap:5px }
 #limits input { width:58px; background:var(--surface) }
-#save:not(.primary), #more, #language, #addTask, #testOptions {
+#save:not(.primary), #more, #language, #testOptions {
   background:var(--surface); border:1px solid var(--border); color:var(--ink); border-radius:8px; padding:8px 12px
 }
 #save:disabled { color:var(--muted); opacity:1; background:var(--panel) }
-#more:hover,#testOptions:hover,#addTask:hover { background:var(--hover) }
+#more:hover,#testOptions:hover { background:var(--hover) }
 #serverStatus,#themeName { font-size:13px; color:var(--muted); overflow-wrap:anywhere }
 #serverStatus { margin:7px 12px }
 #settings { justify-content:space-between; anchor-name:--settings; flex-wrap:wrap; gap:4px }
@@ -261,7 +261,6 @@ h1 { font-size:26px; letter-spacing:-.7px; margin:0; font-weight:650 }
 #catalogBar:not([hidden])~.scroll .task:hover { background:var(--hover) }
 #catalogBar:not([hidden])~.scroll { padding:16px 30px }
 #more { anchor-name:--more }
-#addTask { anchor-name:--add }
 #testOptions { anchor-name:--test-options }
 .menu,#inlineMenu,#insertMenu { background:var(--surface); color:var(--ink); border:1px solid var(--line);
   border-radius:12px; padding:7px; box-shadow:0 12px 42px #060d2133,0 2px 7px #15254c11 }
@@ -269,7 +268,26 @@ h1 { font-size:26px; letter-spacing:-.7px; margin:0; font-weight:650 }
 .menu button { width:100%; padding:9px 11px }
 #taskMenu { position-anchor:--more; inset:anchor(bottom) anchor(right) auto auto }
 #taskMenu small { display:block; color:var(--muted); padding:6px 11px; max-width:260px; overflow-wrap:anywhere }
-#addMenu { position-anchor:--add; inset:anchor(bottom) auto auto anchor(left) }
+#addMenu { flex:none; background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:12px; padding:5px }
+#addMenu button { width:100%; padding:8px 7px; gap:9px }
+#keyState { align-self:center; margin-right:auto }
+.keyActions { flex-wrap:wrap }
+@media(max-height:600px) {
+  #catalogBar { gap:4px }
+  #catalogBar h2 { margin-bottom:4px }
+  #catalogBar button { padding-block:6px }
+}
+#importHint { border:1px solid var(--line); padding:6px 16px 14px; border-radius:12px; margin:12px 0 0 }
+#importHint legend { font-weight:600; padding:0 5px }
+#auth #importHint label { display:flex; flex-wrap:wrap; align-items:center; gap:8px; color:var(--ink); cursor:pointer }
+#auth #importHint input { width:17px; height:17px; margin:0; accent-color:var(--primary) }
+#auth #importHint label:has(:disabled) { color:var(--muted); cursor:default }
+#importHint small { color:var(--muted) }
+#importActivity,#missingPart { display:flex; align-items:center; gap:8px; justify-content:space-between;
+  flex:none; color:var(--accent); background:var(--info); padding:6px 20px }
+#importActivity button,#missingPart button { font-weight:600; padding:6px 10px }
+#missingPart { margin:10px 20px 0; border-radius:9px }
+#panel:has(#importActivity:not([hidden])) .actions { display:none }
 #testMenu { position-anchor:--test-options; inset:anchor(bottom) anchor(right) auto auto }
 #settingsMenu { position-anchor:--settings; inset:auto auto anchor(top) anchor(left); width:340px; padding:16px }
 #settingsMenu h2 { margin:0 0 12px }
