@@ -366,6 +366,86 @@ async function programs(t,state='none'){
   }
   return {...f,files,views}
 }
+test('программы · неинтерактивная задача не поддерживает problem.interactor',async t=>{
+  const {run,data,calls,w,opts}=await programs(t)
+  data['problem.info'].interactive=false
+  const intercept=opts.intercept
+  opts.intercept=(method,...args)=>method==='problem.interactor'
+    ?Response.json({status:'FAILED',comment:'problem: Problem is not interactive'},{status:400}):intercept(method,...args)
+  await run('download',programsOnly)
+  assert.ok(!calls.includes('problem.interactor'))
+  const {raw}=await readMaterials(w.project.root)
+  assert.equal(JSON.parse(raw).workingCopy.interactor,null)
+})
+
+test('программы · интерактор проверяется повторно, отказ API не скрывается',async t=>{
+  const {run,data,calls,w,opts}=await programs(t)
+  data['problem.info'].interactive=true
+  data['problem.interactor']='gen.cpp'
+  const intercept=opts.intercept
+  opts.intercept=(method,...args)=>method==='problem.interactor'
+    ?Response.json({status:'FAILED',comment:'Access denied'},{status:400}):intercept(method,...args)
+  await assert.rejects(run('download',programsOnly),/problem.interactor · HTTP 400/)
+  assert.equal(w.project,undefined)
+  opts.intercept=intercept
+  calls.length=0
+  await run('download',programsOnly)
+  assert.equal(calls.filter(s=>s==='problem.interactor').length,2)
+  const catalog=await readPrograms(w.project.root)
+  assert.ok(catalog.programs.some(p=>p.role==='interactor'&&p.path==='files/gen.cpp'))
+})
+
+test('программы · размер с CRLF в списке, байты LF из API и повтор из кеша',async t=>{
+  const {w,start,run,views,files,opts}=await programs(t)
+  const raw=new Map(['resource/lib/testlib.h','source/gen.cpp','solution/main.cpp'].map(path=>
+    [path,Buffer.from(files[path].toString().replaceAll('\r\n','\n'))]))
+  opts.view=path=>{
+    if(path==='solution/slow.cpp')throw Error('network')
+    if(raw.has(path))return new Response(raw.get(path),{headers:{'Content-Type':'text/plain;charset=UTF-8'}})
+  }
+  await assert.rejects(run('download',programsOnly),/network/)
+  assert.equal(w.project,undefined)
+  const next=start()
+  views.length=0
+  opts.view=undefined
+  await run('download',programsOnly,next)
+  assert.deepEqual(views,['solution/slow.cpp'])
+  const {paths,raw:json}=await readMaterials(next.project.root)
+  const index=JSON.parse(json)
+  for(const [key,bytes] of raw){
+    const path=key.replace(/^solution\//,'solutions/').replace(/^(source|resource)\//,'files/')
+    assert.equal(index.files.find(f=>f.path===path).polygon.length,bytes.length+1)
+    assert.deepEqual(await fs.readFile(paths.get(path)),bytes)
+  }
+})
+
+test('программы · отказ при обрыве, неверном размере двоичных данных или смешанных переводах строк',async t=>{
+  const {run,opts,w,data}=await programs(t)
+  const source=data['problem.files'].sourceFiles[0]
+  for(const [bytes,headers] of [
+    ['строка\n',{'Content-Length':'999'}],['a\n',{'Content-Type':'application/octet-stream'}],
+    ['a\0\n',{}],[Buffer.from([255,10]),{}],['a\r\nb\n',{}],['abc',{}]
+  ]){
+    source.length=Buffer.byteLength(bytes)+1
+    opts.view=path=>path==='source/gen.cpp'?new Response(bytes,{headers:{'Content-Type':'text/plain',...headers}}):undefined
+    await assert.rejects(run('download',programsOnly),/полностью/)
+    assert.equal(w.project,undefined)
+  }
+})
+
+test('программы · несовпадение SHA-256 при перепроверке LF не попадает в кеш',async t=>{
+  const {run,opts,w,data,views}=await programs(t)
+  data['problem.files'].sourceFiles[0].length=3
+  let count=0
+  opts.view=path=>path==='source/gen.cpp'?new Response(++count===1?'a\n':'b\n'):undefined
+  await assert.rejects(run('download',programsOnly),/Файл изменился/)
+  assert.equal(w.project,undefined)
+  views.length=0
+  await run('download',programsOnly)
+  assert.equal(views.filter(path=>path==='source/gen.cpp').length,2)
+  assert.equal(await fs.readFile(join(w.project.root,'polygon/materials/files/gen.cpp'),'utf8'),'b\n')
+})
+
 for(const state of ['none','old','dirty'])test('программы без ZIP · '+state,async t=>{
   const {run,w,files,views,calls,data}=await programs(t,state)
   data['problem.tests'][0].index=7

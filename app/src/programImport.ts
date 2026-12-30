@@ -38,14 +38,18 @@ async function metadata(api:Polygon,remote:Remote,set?:SetInfo){
   const get=(name:string)=>api.call('problem.'+name,{problemId:String(remote.id)})
   const files=await get('files') as {resourceFiles:FileInfo[];sourceFiles:FileInfo[];auxFiles:FileInfo[]}
   const solutions=(set?.solutions??await get('solutions')) as FileInfo[]
-  const checker=await get('checker'),validator=await get('validator'),interactor=await get('interactor')
+  const info=remote.info??await get('info')
+  if(!info||typeof info!=='object'||Array.isArray(info)) throw invalid('problem.info')
+  const checker=await get('checker'),validator=await get('validator')
+  // Polygon rejects problem.interactor for non-interactive problems.
+  const interactor='interactive' in info&&info.interactive===false?null:await get('interactor')
   for(const name of [checker,validator,interactor]) if(name!=null&&typeof name!=='string') throw invalid('назначение программы')
   const extraValidators=await get('extraValidators')
   if(!strings(extraValidators)) throw invalid('extraValidators')
   const checkerTests=await get('checkerTests'),validatorTests=await get('validatorTests'),materials=await get('materials')
   if(!Array.isArray(checkerTests)||!Array.isArray(validatorTests)||!Array.isArray(materials)) throw invalid('самопроверки и материалы')
   const workingCopy={checker,validator,interactor,extraValidators,checkerTests,validatorTests,materials,
-    ...await generation(api,remote.id,set),info:remote.info??await get('info'),revision:remote.revision,modified:remote.modified}
+    ...await generation(api,remote.id,set),info,revision:remote.revision,modified:remote.modified}
   return {files,solutions,workingCopy}
 }
 
@@ -130,11 +134,11 @@ export async function importWorkingPrograms(api:Polygon,remote:Remote,temp:strin
     const source=join(temp,'program-'+materials.entries.size)
     const key='material/'+JSON.stringify([kind,info])
     const reused=await cache?.restore(key,source)
-    const hash=reused?(await inspectSource(source)).hash:await api.saveProgram(kind,info.name,source,info.length)
+    const {size,hash}=reused?await inspectSource(source):await api.saveProgram(kind,info.name,source,info.length)
     if(!hash) throw invalid('нет контрольной суммы '+path)
     api.progress?.check()
     if(!reused) await cache?.save(key,source)
-    materials.entries.set(path,{size:info.length,hash,source})
+    materials.entries.set(path,{size,hash,source})
     if(path==='files/statements.ftl')
       packages=templatePackages((await readCheckedFile(source,limit,'Слишком большой шаблон.')).toString('utf8'))
   }

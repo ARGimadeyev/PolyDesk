@@ -84,6 +84,27 @@ function transportError(error:unknown,method:string,response?:Response){
   return result
 }
 
+async function matchesCrlfLength(path:string,expected:number,signal?:AbortSignal){
+  const {createReadStream}=await import('node:fs')
+  const decoder=new TextDecoder('utf-8',{fatal:true})
+  let size=0
+  try {
+    for await(const chunk of createReadStream(path)){
+      signal?.throwIfAborted()
+      const text=decoder.decode(chunk,{stream:true})
+      if(/[\0\r]/.test(text)) return false
+      size+=chunk.length
+      for(const byte of chunk) if(byte===10) size++
+      if(size>expected) return false
+    }
+    decoder.decode()
+    return size===expected
+  } catch(error){
+    if((error as NodeJS.ErrnoException).code==='ERR_ENCODING_INVALID_ENCODED_DATA') return false
+    throw error
+  }
+}
+
 export class Polygon {
   progress?:ImportProgress
   constructor(private auth:Credentials,private cacheDir?:string) {
@@ -204,16 +225,30 @@ export class Polygon {
     const method=type==='solution'?'problem.viewSolution':'problem.viewFile'
     const params:Params={problemId:this.auth.id,name}
     if(type!=='solution') params.type=type
-    const response=await this.request(method,params)
-    try {
-      if(response.status!==200||!response.body) throw Error('Не удалось получить '+name+'.')
-      return await this.streamFile(method,response,path,name,length)
-    } catch(error){throw transportError(error,method,response)}
+    const read=async(target?:string)=>{
+      const response=await this.request(method,params)
+      try {
+        if(response.status!==200||!response.body) throw Error('Не удалось получить '+name+'.')
+        const saved=await this.streamFile(method,response,target,name,length)
+        if(saved.size!==length&&(type==='aux'||!/^text\/plain(?:;|$)/i.test(response.headers.get('content-type')??'')))
+          throw Error(name+' получен не полностью.')
+        return saved
+      } catch(error){throw transportError(error,method,response)}
+    }
+    const saved=await read(path)
+    if(saved.size!==length){
+      // Some text views use LF while the file list counts CRLF. Confirm the
+      // shorter representation independently before admitting it to the cache.
+      if(!await matchesCrlfLength(path,length,this.progress?.signal)) throw Error(name+' получен не полностью.')
+      const again=await read()
+      if(again.size!==saved.size||again.hash!==saved.hash) throw Error('Файл изменился при загрузке: '+name)
+    }
+    return saved
   }
-  private async streamFile(method:string,response:Response,path:string,label:string,expected?:number){
+  private async streamFile(method:string,response:Response,path:string|undefined,label:string,expected?:number){
     const fs=await import('node:fs/promises')
     const reader=response.body!.getReader()
-    const file=await fs.open(path,'wx',0o600)
+    const file=path===undefined?undefined:await fs.open(path,'wx',0o600)
     const hash=expected===undefined?undefined:createHash('sha256')
     let size=0
     try {
@@ -224,13 +259,13 @@ export class Polygon {
         if(size>512*1024**2) throw Error(label+' превышает 512 МиБ.')
         if(expected!==undefined&&size>expected) throw Error('Неверный размер файла '+label+'.')
         hash?.update(value)
-        await file.writeFile(value)
+        await file?.writeFile(value)
       }
       const length=response.headers.get('content-length')
-      if(expected!==undefined&&size!==expected||length!==null&&!response.headers.has('content-encoding')&&size!==Number(length))
+      if(length!==null&&!response.headers.has('content-encoding')&&size!==Number(length))
         throw Error(label+' получен не полностью.')
-      return hash?.digest('hex')
-    } finally {await reader.cancel().catch(()=>{});await file.close()}
+      return {size,hash:hash?.digest('hex')}
+    } finally {await reader.cancel().catch(()=>{});await file?.close()}
   }
   async generationScript(){
     const method='problem.script'
