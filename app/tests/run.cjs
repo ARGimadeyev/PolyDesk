@@ -2,7 +2,7 @@ const {spawnSync} = require('node:child_process')
 const {readdirSync, existsSync} = require('node:fs')
 
 const node = [
-  'polygon-import.test', 'api-languages.test', 'test-files.test', 'full-import.test', 'programs.test', 'test-editor.test',
+  'polygon-cache.test', 'polygon-import.test', 'api-languages.test', 'test-files.test', 'full-import.test', 'programs.test', 'test-editor.test',
   'test-push.test', 'languages.test', 'project.test', 'sync.test', 'next.test',
   'pdf.test', 'save-dialog',
 ]

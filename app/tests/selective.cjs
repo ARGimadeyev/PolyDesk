@@ -136,12 +136,24 @@ async function restart(){
         page.setDefaultTimeout(16000)
         await app.evaluate((_,retry)=>{
           globalThis.answers=[]
-          globalThis.fetch=async(url,{body})=>{
+          globalThis.fetch=async(url,{body,signal})=>{
             const method=url.split('/').pop()
             if(method==='problem.testAnswer'){
               const i=body.get('testIndex')
               globalThis.answers.push(i)
               if(!retry&&i==='2')throw Error('Обрыв сети')
+              if(retry&&i==='2'&&globalThis.answers.length===1){
+                // Pause after the response file has closed. Release only on the real cancel IPC.
+                const fs=process.getBuiltinModule('fs/promises'),stat=fs.stat
+                fs.stat=async(path,...args)=>{
+                  if(String(path).endsWith('02.a')){
+                    fs.stat=stat
+                    globalThis.savingAnswer=true
+                    await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}))
+                  }
+                  return stat(path,...args)
+                }
+              }
               return new Response('answer '+i)
             }
             const result={
@@ -166,14 +178,25 @@ async function restart(){
           await page.getByText(/Обрыв сети/).first().waitFor()
           await assert.rejects(fs.stat(root),{code:'ENOENT'})
         } else {
+          await app.evaluate(async()=>{
+            for(let i=0;i<200&&!globalThis.savingAnswer;i++)await new Promise(r=>setTimeout(r,50))
+            if(!globalThis.savingAnswer)throw Error('Ответ не дошёл до кеша')
+          })
+          await at('cancelImport').click()
+          await page.getByText(/Загрузка отменена/).first().waitFor()
+          await assert.rejects(fs.stat(root),{code:'ENOENT'})
+          const entries=await fs.readdir(join(profile,'polygon-cache'))
+          assert.equal(entries.length,1)
+          assert.match(entries[0],/^[a-f0-9]{64}\.[a-f0-9]{64}$/)
+          await at('download').click()
           await at('completeImport').waitFor()
           for(const i of [1,2])assert.equal(await fs.readFile(join(root,'tests/0'+i+'.a'),'utf8'),'answer '+i)
         }
-        assert.deepEqual(await app.evaluate(()=>globalThis.answers),retry?['2']:['1','2'])
+        assert.deepEqual(await app.evaluate(()=>globalThis.answers),retry?['2','2']:['1','2'])
         assert.deepEqual(errors,[])
       } finally {await close()}
     }
-    console.log('OK: interrupted download resumes after Electron restart')
+    console.log('OK: Electron restart, cancel after response, retry in the same window')
   } finally {await fs.rm(profile,{recursive:true,force:true,maxRetries:3})}
 }
 test().then(restart).catch(error=>{console.error(error);process.exitCode=1})

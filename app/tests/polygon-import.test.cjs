@@ -161,6 +161,33 @@ for(const failure of ['network','429','cancel','revision','corruption','access',
   if(failure!=='revision')assert.ok(events.some(e=>/кеш|продолж/i.test(e.stage)))
 })
 
+test('отмена доимпорта после получения ответа сохраняет локальную задачу и предыдущий кеш',async t=>{
+  const {w,get,dir,calls,start,verify}=await fixture(t,'none')
+  await get(true,false)
+  const {root}=w.project
+  const local=join(root,'problem.json')
+  const original=await fs.readFile(local)
+  const stat=fs.stat
+  const hook=t.mock.method(fs,'stat',async(path,...args)=>{
+    if(String(path).endsWith(join('tests','02.a'))&&calls.at(-1)==='problem.testAnswer/2')w.cancelImport()
+    return stat(path,...args)
+  })
+  await assert.rejects(get(false,true),/Загрузка отменена/)
+  hook.mock.restore()
+  assert.deepEqual(await fs.readFile(local),original)
+  assert.equal((await w.status()).parts.tests,false)
+  assert.equal(await w.store.testBase(root),undefined)
+  await assert.rejects(fs.stat(join(root,'tests/01')),{code:'ENOENT'})
+  const saved=await fs.readdir(join(dir,'polygon-cache'))
+  assert.equal(saved.length,3)
+  assert.ok(saved.every(name=>/^[a-f0-9]{64}\.[a-f0-9]{64}$/.test(name)))
+  calls.length=0
+  const next=start()
+  await get(false,true,next)
+  await verify(next)
+  assert.deepEqual(calls.filter(s=>s.includes('/')),['problem.testAnswer/2','problem.testInput/3','problem.testAnswer/3'])
+})
+
 test('смена ревизии в ходе импорта останавливает публикацию',async t=>{
   const {get,item,opts,w}=await fixture(t)
   opts.intercept=method=>{if(method==='problem.tests')item.revision=item.workingCopyRevision=8}
