@@ -146,21 +146,22 @@ async function test(){
 }
 
 async function restart(){
-  const profile=await fs.mkdtemp(join(require('node:os').tmpdir(),'polydesk-resume-'))
+  const profile=await fs.mkdtemp(join(require('node:os').tmpdir(),'PolyDesk повтор '))
   try {
-    for(const retry of [false,true]){
+    for(const phase of ['network','429','retry']){
       const {app,page,close,tasks,errors}=await launch(profile)
       try {
         page.setDefaultTimeout(16000)
-        await app.evaluate((_,retry)=>{
+        await app.evaluate((_,phase)=>{
           globalThis.answers=[]
           globalThis.fetch=async(url,{body,signal})=>{
             const method=url.split('/').pop()
             if(method==='problem.testAnswer'){
               const i=body.get('testIndex')
               globalThis.answers.push(i)
-              if(!retry&&i==='2')throw Error('Обрыв сети')
-              if(retry&&i==='2'&&globalThis.answers.length===1){
+              if(phase==='network'&&i==='2')throw Error('Обрыв сети')
+              if(phase==='429'&&i==='2')return new Response(null,{status:429,headers:{'Retry-After':'150'}})
+              if(phase==='retry'&&i==='2'&&globalThis.answers.length===1){
                 // Pause after the response file has closed. Release only on the real cancel IPC.
                 const fs=process.getBuiltinModule('fs/promises'),stat=fs.stat
                 fs.stat=async(path,...args)=>{
@@ -183,7 +184,7 @@ async function restart(){
             if(!result)throw Error(method)
             return Response.json({status:'OK',result})
           }
-        },retry)
+        },phase)
         const at=id=>page.locator('#'+id)
         await command(page,'transfer')
         await at('problemId').fill('104')
@@ -192,8 +193,8 @@ async function restart(){
         await at('importStatement').uncheck()
         await at('download').click()
         const root=join(tasks,'polygon-104')
-        if(!retry){
-          await page.getByText(/Обрыв сети/).first().waitFor()
+        if(phase!=='retry'){
+          await at('problemError').filter({hasText:phase==='network'?/Обрыв сети/:/HTTP 429/}).waitFor()
           await assert.rejects(fs.stat(root),{code:'ENOENT'})
         } else {
           await app.evaluate(async()=>{
@@ -210,11 +211,11 @@ async function restart(){
           await at('completeImport').waitFor()
           for(const i of [1,2])assert.equal(await fs.readFile(join(root,'tests/0'+i+'.a'),'utf8'),'answer '+i)
         }
-        assert.deepEqual(await app.evaluate(()=>globalThis.answers),retry?['2','2']:['1','2'])
+        assert.deepEqual(await app.evaluate(()=>globalThis.answers),{network:['1','2'],'429':['2'],retry:['2','2']}[phase])
         assert.deepEqual(errors,[])
       } finally {await close()}
     }
-    console.log('OK: Electron restart, cancel after response, retry in the same window')
+    console.log('OK: Electron restart, cached answer after HTTP 429, cancel after response, retry in the same window')
   } finally {await fs.rm(profile,{recursive:true,force:true,maxRetries:3})}
 }
 test().then(restart).catch(error=>{console.error(error);process.exitCode=1})
