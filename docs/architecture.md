@@ -1,6 +1,6 @@
 # Карта проекта PolyDesk
 
-Актуально для кода 0.3.0-beta.1 на 30 декабря 2026 года. [Журнал](changes.md) · [Открытые задачи](known-issues.md)
+Актуально для кода 0.3.0-beta.2 на 31 декабря 2026 года. [Журнал](changes.md) · [Открытые задачи](known-issues.md)
 
 ## С чего начать
 
@@ -8,7 +8,7 @@
 
 | Сценарий | Вход → модули | Целевые | Интеграция и UI | Подробнее |
 | --- | --- | --- | --- | --- |
-| Установщики | [QA](../.github/workflows/qa.yml), [Actions](../.github/workflows/beta.yml) → [electron-builder](../app/scripts/electron-builder.yml) | [Проверка файлов](../app/scripts/check-package.cjs) | packaged, preview, selective, windows-lock | [Сборка Beta](release.md) |
+| Установщики | [QA](../.github/workflows/qa.yml), [Actions](../.github/workflows/beta.yml) → [electron-builder](../app/scripts/electron-builder.yml) | [Проверка файлов](../app/scripts/check-package.cjs) | packaged, preview, selective, windows-lock | [Сборка Beta](release.md) · [Публикация beta.2](../.github/workflows/publish-beta2.yml) |
 | Окно, IPC, сохранение | editor → preload → main → Workspace.handle → project | save-dialog, project.test | window, workflow | [Запуск](#где-искать-реализацию) |
 | Разделы, меню, переводы | index.html, style.css → navigation, theme, languages, inserts → book, texPackages | languages.test, insert | languages, preview | [Условие](#границы-текущего-редактора) |
 | Папка, история, внешняя правка | openProject, saveProject → model, project, projectStatus, versions | project.test, sync.test | next.test, navigation, workflow | [Версии](#три-разных-механизма-версий) |
