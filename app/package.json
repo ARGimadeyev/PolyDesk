@@ -2,7 +2,7 @@
   "name": "polydesk",
   "productName": "PolyDesk",
   "desktopName": "polydesk.desktop",
-  "version": "0.3.0-beta.1",
+  "version": "0.3.0-beta.2",
   "private": true,
   "description": "Офлайн-редактор олимпиадных задач",
   "main": "dist/main.js",
