@@ -5,6 +5,8 @@ const path = require('node:path')
 const asar = require('@electron/asar')
 const pkg = require('../package.json')
 const lock = require('../package-lock.json')
+assert.equal(lock.version,pkg.version)
+assert.equal(lock.packages[''].version,pkg.version)
 const file = process.argv[2]
 const resources = path.dirname(file)
 const tracked = execFileSync('git',['ls-files','-z','src','examples/sum'],{encoding:'utf8'}).split('\0').filter(Boolean)

@@ -1,0 +1,81 @@
+name: Publish PolyDesk beta.2
+on:
+  push:
+    tags: [v0.3.0-beta.2]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'ARGimadeyev/PolyDesk' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency: polydesk-beta-draft
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require successful Beta CI on this exact commit
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "v$(jq -r .version app/package.json)" = "$GITHUB_REF_NAME"
+          test "$(gh api "$repo/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          run=$(gh api "$repo/actions/workflows/beta.yml/runs?branch=beta-release&event=push&head_sha=$GITHUB_SHA&status=success" \
+            | jq -er --arg sha "$GITHUB_SHA" '[.workflow_runs[] | select(.head_sha==$sha and
+              .head_branch=="beta-release" and .event=="push" and .conclusion=="success")][0].id')
+          [[ "$run" =~ ^[0-9]+$ ]]
+          gh api "$repo/actions/runs/$run/jobs" | jq -e '.jobs |
+            length==9 and all(.conclusion=="success") and any(.name=="draft")'
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.verified.outputs.run }}
+          pattern: installers-*
+          merge-multiple: true
+          path: installers
+      - name: Compare draft and all digests with CI, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFY_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          bash app/scripts/draft.sh
+          repo="repos/$GITHUB_REPOSITORY"
+          id=$(jq -er --arg sha "$GITHUB_SHA" 'select(.draft and .prerelease and
+            .target_commitish==$sha and .name=="PolyDesk 0.3.0-beta.2" and
+            (.assets|length)==6 and all(.assets[]; .state=="uploaded")) | .id' release.json)
+          test "$(gh api "$repo/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)" = "$GITHUB_SHA"
+          gh api "$repo/releases/$id" | jq -e --slurpfile prev release.json '
+            .draft and .prerelease and .updated_at==$prev[0].updated_at and
+            .body==$prev[0].body and .tag_name==$prev[0].tag_name and
+            .target_commitish==$prev[0].target_commitish and
+            (.assets|map([.id,.name,.digest]))==($prev[0].assets|map([.id,.name,.digest]))'
+          gh api -X PATCH "$repo/releases/$id" -f tag_name="$GITHUB_REF_NAME" \
+            -f target_commitish="$GITHUB_SHA" -F draft=false -F prerelease=true > published.json
+          jq -er --arg tag "$GITHUB_REF_NAME" 'select(.draft==false and .prerelease and
+            .tag_name==$tag and .published_at) | .html_url' published.json
+          diff -u <(jq -r '.assets[]|[.name,.digest]|@tsv' release.json | sort) \
+            <(jq -r '.assets[]|[.name,.digest]|@tsv' published.json | sort)
+      - name: Verify unauthenticated downloads
+        run: |
+          set -euo pipefail
+          mkdir public
+          cd public
+          for file in ../installers/*; do
+            name=$(basename "$file")
+            curl -fsSL --retry 4 --retry-all-errors --retry-delay 5 \
+              "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$name" -o "$name"
+            cmp "$file" "$name"
+          done
+          sha256sum --check SHA256SUMS
