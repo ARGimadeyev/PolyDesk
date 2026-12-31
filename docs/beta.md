@@ -8,7 +8,7 @@
 
 ### Выбор файла
 
-Linux x64 — DEB для Debian и Ubuntu или AppImage. Windows x64 — установщик EXE. Для Mac с Intel выберите DMG x64, для Apple Silicon — DMG arm64. Сверьте SHA-256 с файлом SHA256SUMS.
+Linux x64 — DEB для Debian и Ubuntu или AppImage. На Ubuntu 24.04 и новее выбирайте DEB. Ограничения AppArmor могут блокировать запуск AppImage. Windows x64 — установщик EXE. Для Mac с Intel выберите DMG x64, для Apple Silicon — DMG arm64. Сверьте SHA-256 с файлом SHA256SUMS.
 
 ### Ограничения Beta
 

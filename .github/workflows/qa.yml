@@ -12,7 +12,7 @@ defaults:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -77,6 +77,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - os: ubuntu-22.04
+            arch: x64
           - os: ubuntu-24.04
             arch: x64
           - os: windows-2025
@@ -139,17 +141,30 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y xvfb fakeroot
-          npm run package:linux
+          npm run package -- --linux deb --x64
           sudo apt-get install -y ./.work/release/*.deb
           node scripts/check-package.cjs /opt/PolyDesk/resources/app.asar
           echo "POLYDESK_BINARY=/opt/PolyDesk/polydesk" >> "$GITHUB_ENV"
+      - name: Check DEB sandbox profile on Ubuntu 24.04
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          profile=/opt/PolyDesk/resources/apparmor-profile
+          grep -F '"/opt/PolyDesk/polydesk"' "$profile"
+          grep -E '^[[:space:]]*userns,' "$profile"
+          if [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns) == 1 ]]; then
+            sudo cmp "$profile" /etc/apparmor.d/polydesk
+          fi
+      - name: Build AppImage on Ubuntu 22.04
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          bash scripts/appimage.sh
           cd "$RUNNER_TEMP"
           "$GITHUB_WORKSPACE"/app/.work/release/*.AppImage --appimage-extract >/dev/null
           test "$(readlink squashfs-root/AppRun)" = polydesk
           cd "$GITHUB_WORKSPACE/app"
           node scripts/check-package.cjs "$RUNNER_TEMP/squashfs-root/resources/app.asar"
       - name: Test AppImage without a persistent FUSE mount
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-22.04'
         timeout-minutes: 5
         run: |
           export POLYDESK_BINARY=$(realpath .work/release/*.AppImage)
@@ -187,6 +202,8 @@ jobs:
           echo "POLYDESK_BINARY=$app/Contents/MacOS/PolyDesk" >> "$GITHUB_ENV"
 
       - name: Exercise installed PolyDesk
+        env:
+          DEBUG: ${{ runner.os == 'Linux' && 'pw:browser' || '' }}
         shell: bash
         run: |
           for scenario in packaged preview selective; do
